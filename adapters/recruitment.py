@@ -4,6 +4,7 @@ import asyncio
 import sqlite3
 
 from astrbot.api import logger
+from astrbot.api.event import AstrMessageEvent
 
 from ..gacha.catalog import PoolUnavailableError
 from ..gacha.commands import (
