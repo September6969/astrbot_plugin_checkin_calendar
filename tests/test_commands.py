@@ -2,17 +2,19 @@
 
 import asyncio
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
-from zoneinfo import ZoneInfo
 
 import pytest
 from astrbot.api.message_components import At, Image, Plain
 from astrbot.core.message.message_event_result import MessageEventResult
 
+from astrbot_plugin_checkin_calendar.config import PluginSettings
 from astrbot_plugin_checkin_calendar.main import CheckinCalendarPlugin
+from astrbot_plugin_checkin_calendar.runtime import PluginRuntime
 from astrbot_plugin_checkin_calendar.store import CalendarStore
 from astrbot_plugin_checkin_calendar.rendering import CalendarRenderer
 
@@ -20,12 +22,12 @@ from astrbot_plugin_checkin_calendar.rendering import CalendarRenderer
 @pytest.fixture
 def plugin(tmp_path):
     instance = CheckinCalendarPlugin.__new__(CheckinCalendarPlugin)
-    instance.store = CalendarStore(tmp_path / "calendar.sqlite3")
-    instance.timezone_name = "Asia/Shanghai"
-    instance.timezone = ZoneInfo(instance.timezone_name)
-    instance.template = (Path(__file__).parents[1] / "templates/calendar.html").read_text(encoding="utf-8")
+    runtime = instance.runtime = PluginRuntime.__new__(PluginRuntime)
+    runtime.store = CalendarStore(tmp_path / "calendar.sqlite3")
+    runtime.settings = PluginSettings()
+    runtime.template = (Path(__file__).parents[1] / "templates/calendar.html").read_text(encoding="utf-8")
     instance.html_render = AsyncMock(return_value="rendered.png")
-    instance.calendar_renderer = SimpleNamespace(render=instance.html_render, close=AsyncMock())
+    runtime.calendar_renderer = SimpleNamespace(render=instance.html_render, close=AsyncMock())
     return instance
 
 
@@ -68,7 +70,7 @@ async def test_render_failure_preserves_saved_record_and_text(plugin):
     assert "图片暂时生成失败" in result[0].chain[0].text
     assert result[0].use_t2i_ is False
     await replies(plugin, event())
-    assert plugin.store.month('["qq-1", "bot1", "alice"]', datetime.now(plugin.timezone).strftime("%Y-%m")).total == 1
+    assert plugin.runtime.store.month('["qq-1", "bot1", "alice"]', datetime.now(plugin.runtime.settings.timezone).strftime("%Y-%m")).total == 1
 
 
 @pytest.mark.asyncio
@@ -103,7 +105,7 @@ async def test_help_bad_month_and_bad_arguments_do_not_write(plugin):
     for action, value in (("帮助", ""), ("月历", "2026-13"), ("撤销", "2026-10"), ("其他", "")):
         assert (await replies(plugin, event(), action, value))[0][0] == "text"
     assert not plugin.html_render.called
-    assert plugin.store.month('["qq-1", "bot1", "alice"]', "2026-10").total == 0
+    assert plugin.runtime.store.month('["qq-1", "bot1", "alice"]', "2026-10").total == 0
 
 
 @pytest.mark.asyncio
@@ -114,16 +116,16 @@ async def test_missing_identity_never_uses_shared_fallback(plugin):
 
 @pytest.mark.asyncio
 async def test_write_failure_does_not_claim_success_or_retry(plugin):
-    plugin.store.change = Mock(side_effect=sqlite3.OperationalError("模拟数据库异常"))
+    plugin.runtime.store.change = Mock(side_effect=sqlite3.OperationalError("模拟数据库异常"))
     result = await replies(plugin, event())
     assert "无法确认" in result[0][1]
-    assert plugin.store.change.call_count == 1
+    assert plugin.runtime.store.change.call_count == 1
     assert not plugin.html_render.called
 
 
 @pytest.mark.asyncio
 async def test_snapshot_failure_does_not_show_zero_after_success(plugin):
-    plugin.store.month = Mock(side_effect=sqlite3.OperationalError("模拟读取异常"))
+    plugin.runtime.store.month = Mock(side_effect=sqlite3.OperationalError("模拟读取异常"))
     result = await replies(plugin, event())
     assert "记录成功" in result[0][1] and "读取失败" in result[0][1]
 
@@ -148,7 +150,7 @@ async def test_emoji_arguments_and_extra_tokens_are_read_only(plugin):
     assert plugin.html_render.call_args.args[1]["month"] == "2026-08"
     result = [item async for item in plugin.checkin(event(text="🦌 月历 2026-08 多余参数"))]
     assert result[0][0] == "text"
-    assert plugin.store.month('["qq-1", "bot1", "alice"]', "2026-08").total == 0
+    assert plugin.runtime.store.month('["qq-1", "bot1", "alice"]', "2026-08").total == 0
 
 
 @pytest.mark.asyncio
@@ -170,14 +172,14 @@ async def test_cooldown_skips_renderer_and_snapshot_entirely(plugin):
     await replies(plugin, event("one"))
     plugin.html_render.reset_mock()
     plugin.html_render.side_effect = RuntimeError("模拟图片失败")
-    plugin.store.month = Mock(side_effect=AssertionError("冷却不应读取月历"))
+    plugin.runtime.store.month = Mock(side_effect=AssertionError("冷却不应读取月历"))
     result = (await replies(plugin, event("two")))[0]
     assert [type(item) for item in result.chain] == [At, Plain]
     assert result.chain[0].toDict() == {"type": "at", "data": {"qq": "alice"}}
     assert "每120分钟只能记录一次哦" in result.chain[1].text
     assert "记录成功" not in result.chain[1].text
     plugin.html_render.assert_not_awaited()
-    plugin.store.month.assert_not_called()
+    plugin.runtime.store.month.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -207,20 +209,20 @@ async def test_replayed_cooldown_remains_text_and_does_not_render(plugin):
 @pytest.mark.asyncio
 async def test_readonly_retry_after_render_failure_does_not_write_again(plugin):
     plugin.html_render.side_effect = RuntimeError("本地浏览器失败")
-    change = plugin.store.change
-    plugin.store.change = Mock(wraps=change)
+    change = plugin.runtime.store.change
+    plugin.runtime.store.change = Mock(wraps=change)
     await replies(plugin, event())
     plugin.html_render.side_effect = None
     response = (await replies(plugin, event("retry"), "月历"))[0]
     assert [type(item) for item in response.chain] == [At, Plain, Image]
     assert plugin.html_render.call_args.args[1]["total"] == 1
-    assert plugin.store.change.call_count == 1
+    assert plugin.runtime.store.change.call_count == 1
 
 
 @pytest.mark.asyncio
 async def test_terminate_closes_browser(plugin):
     await plugin.terminate()
-    plugin.calendar_renderer.close.assert_awaited_once()
+    plugin.runtime.calendar_renderer.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -231,12 +233,12 @@ async def test_reset_requires_configured_qq_and_preserves_history(plugin):
     admin = "123456789"
     target = "987654321"
     actor = json.dumps(["qq-1", "bot1", target])
-    plugin.cooldown_reset_admin_qq = admin
-    now = datetime.now(plugin.timezone)
-    plugin.store.change(actor, "first", "add", now - timedelta(hours=3))
+    plugin.runtime.settings = replace(plugin.runtime.settings, cooldown_reset_admin_qq=admin)
+    now = datetime.now(plugin.runtime.settings.timezone)
+    plugin.runtime.store.change(actor, "first", "add", now - timedelta(hours=3))
     with patch("astrbot_plugin_checkin_calendar.store.secrets.randbelow", return_value=0):
-        assert plugin.store.change(actor, "blast", "add", now).status == "blasted"
-    risk_before = plugin.store.risk(actor, now).risk_percent
+        assert plugin.runtime.store.change(actor, "blast", "add", now).status == "blasted"
+    risk_before = plugin.runtime.store.risk(actor, now).risk_percent
 
     unauthorized = event("reset-denied", user=target)
     unauthorized.get_platform_name = lambda: "aiocqhttp"
@@ -245,37 +247,37 @@ async def test_reset_requires_configured_qq_and_preserves_history(plugin):
     for request in (unauthorized, wrong_platform):
         denied = (await replies(plugin, request, "重置冷却", target))[0]
         assert "仅指定" in denied.chain[0].text
-    assert plugin.store.risk(actor, now).blast_cooling
+    assert plugin.runtime.store.risk(actor, now).blast_cooling
 
     request = event("reset", user=admin)
     request.get_platform_name = lambda: "aiocqhttp"
     reset = (await replies(plugin, request, "重置冷却", target))[0]
     assert "已重置" in reset.chain[0].text
-    state = plugin.store.risk(actor, now)
+    state = plugin.runtime.store.risk(actor, now)
     assert state.available_at is None
     assert state.risk_percent == risk_before
-    assert plugin.store.month(actor, now.strftime("%Y-%m")).total == 1
+    assert plugin.runtime.store.month(actor, now.strftime("%Y-%m")).total == 1
 
-    assert plugin.store.change(actor, "new", "add", now).status == "added"
+    assert plugin.runtime.store.change(actor, "new", "add", now).status == "added"
     replay = (await replies(plugin, request, "重置冷却", target))[0]
     assert "已处理" in replay.chain[0].text
-    assert plugin.store.risk(actor, now).available_at is not None
+    assert plugin.runtime.store.risk(actor, now).available_at is not None
 
     own_actor = json.dumps(["qq-1", "bot1", admin])
-    plugin.store.change(own_actor, "own", "add", now)
+    plugin.runtime.store.change(own_actor, "own", "add", now)
     other_bot = json.dumps(["qq-1", "bot2", target])
-    plugin.store.change(other_bot, "other", "add", now)
+    plugin.runtime.store.change(other_bot, "other", "add", now)
     blast_actor = json.dumps(["qq-1", "bot1", "345678901"])
-    plugin.store.change(blast_actor, "earlier", "add", now - timedelta(hours=3))
+    plugin.runtime.store.change(blast_actor, "earlier", "add", now - timedelta(hours=3))
     with patch("astrbot_plugin_checkin_calendar.store.secrets.randbelow", return_value=0):
-        assert plugin.store.change(blast_actor, "blast", "add", now).status == "blasted"
+        assert plugin.runtime.store.change(blast_actor, "blast", "add", now).status == "blasted"
     reset_all = event("reset-all", user=admin)
     reset_all.get_platform_name = lambda: "aiocqhttp"
     assert "全部用户" in (await replies(plugin, reset_all, "重置冷却"))[0].chain[0].text
     for cleared in (own_actor, actor, blast_actor):
-        assert plugin.store.risk(cleared, now).available_at is None
-    assert plugin.store.risk(other_bot, now).available_at is not None
-    assert plugin.store.change(actor, "after-bulk", "add", now).status == "added"
+        assert plugin.runtime.store.risk(cleared, now).available_at is None
+    assert plugin.runtime.store.risk(other_bot, now).available_at is not None
+    assert plugin.runtime.store.change(actor, "after-bulk", "add", now).status == "added"
     assert "已处理" in (await replies(plugin, reset_all, "重置冷却"))[0].chain[0].text
-    assert plugin.store.risk(actor, now).available_at is not None
+    assert plugin.runtime.store.risk(actor, now).available_at is not None
     plugin.html_render.assert_not_awaited()

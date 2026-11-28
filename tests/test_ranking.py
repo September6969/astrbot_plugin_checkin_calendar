@@ -10,7 +10,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from astrbot.api.message_components import Image, Plain
 from astrbot_plugin_checkin_calendar.store import CalendarStore
-from astrbot_plugin_checkin_calendar.ranking import ranking_payload, ranking_text, resolve_names
+from astrbot_plugin_checkin_calendar.adapters.common import resolve_names
+from astrbot_plugin_checkin_calendar.ranking import ranking_payload, ranking_text
 from test_commands import plugin, event, replies
 
 NOW=datetime(2026,10,1,8,tzinfo=ZoneInfo('Asia/Shanghai'))
@@ -74,7 +75,7 @@ async def test_names_resolved_once_failure_anonymous_and_same_names_keep_identit
 @pytest.mark.asyncio
 async def test_ranking_command_readonly_and_same_dto_fallback(plugin):
     await replies(plugin,event())
-    plugin.store.change=Mock(side_effect=AssertionError('排行不能写入打卡'))
+    plugin.runtime.store.change=Mock(side_effect=AssertionError('排行不能写入打卡'))
     response=(await replies(plugin,event('rank'), '排行'))[0]
     assert [type(x) for x in response.chain]==[Image]
     data=plugin.html_render.call_args.args[1]
@@ -84,7 +85,7 @@ async def test_ranking_command_readonly_and_same_dto_fallback(plugin):
     response=(await replies(plugin,event('rank2'), '排行'))[0]
     assert [type(x) for x in response.chain]==[Plain]
     assert response.chain[0].text==ranking_text(data) and response.use_t2i_ is False
-    plugin.store.change.assert_not_called()
+    plugin.runtime.store.change.assert_not_called()
 
 
 @pytest.mark.asyncio

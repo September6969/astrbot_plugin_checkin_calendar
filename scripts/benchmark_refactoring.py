@@ -200,7 +200,7 @@ async def rendering_runs(repo, temp, runs, process):
         try:
             for sample in range(1 + min(runs, 5)):
                 started = perf_counter()
-                image = await plugin.calendar_renderer.render(template, data, {})
+                image = await getattr(plugin, "runtime", plugin).calendar_renderer.render(template, data, {})
                 duration = perf_counter() - started
                 (warm if sample else cold).append(duration)
                 bytes_png.append(Path(image).stat().st_size)

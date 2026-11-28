@@ -48,7 +48,7 @@ def _make_plugin(tmp_path: Path, monkeypatch, *, cooldown_minutes: int = 0, blas
             return str(fake_webp)
         return str(fake_png)
 
-    plugin.calendar_renderer = SimpleNamespace(render=AsyncMock(side_effect=fake_render), close=AsyncMock())
+    plugin.runtime.calendar_renderer = SimpleNamespace(render=AsyncMock(side_effect=fake_render), close=AsyncMock())
     return plugin, data_dir
 
 
@@ -94,9 +94,9 @@ async def test_legacy_db_migration_backup_and_end_to_end_flow(tmp_path: Path, mo
     plugin, _ = _make_plugin(tmp_path, monkeypatch)
 
     # 老记录仍完整保留，但未补发十连资格。
-    month_snap = plugin.store.month('["qq-prod", "10000", "123456"]', "2026-11")
+    month_snap = plugin.runtime.store.month('["qq-prod", "10000", "123456"]', "2026-11")
     assert month_snap.total == 3
-    wallet0 = plugin.gacha_repo.get_wallet('["qq-prod", "10000", "123456"]')
+    wallet0 = plugin.runtime.gacha_repo.get_wallet('["qq-prod", "10000", "123456"]')
     assert (wallet0.checkin_count, wallet0.available_tickets) == (0, 0)
 
     # 3. 确认“🦌 招募”绝不进入招募大厅，仅返回帮助。
@@ -106,10 +106,10 @@ async def test_legacy_db_migration_backup_and_end_to_end_flow(tmp_path: Path, mo
 
     # 4. 两次有效打卡 -> 附带招募进度与余额提示，最终获得 1 张十连资格。
     await _run_cmd(plugin, "🦌", "m-c1")
-    assert "招募进度 1/2 · 可用十连 0 次" in plugin.calendar_renderer.render.call_args_list[-1].args[1]["message"]
+    assert "招募进度 1/2 · 可用十连 0 次" in plugin.runtime.calendar_renderer.render.call_args_list[-1].args[1]["message"]
 
     await _run_cmd(plugin, "🦌", "m-c2")
-    assert "招募进度 0/2 · 可用十连 1 次" in plugin.calendar_renderer.render.call_args_list[-1].args[1]["message"]
+    assert "招募进度 0/2 · 可用十连 1 次" in plugin.runtime.calendar_renderer.render.call_args_list[-1].args[1]["message"]
 
     # 5. 十连快速模式 -> 图鉴 -> 抽卡历史 -> 指定编号 -> 统计 -> 商店 -> 帮助
     pull_replies = await _run_cmd(plugin, "🦌 十连 快速", "m-pull1")
@@ -118,7 +118,7 @@ async def test_legacy_db_migration_backup_and_end_to_end_flow(tmp_path: Path, mo
 
     dex_reply = (await _run_cmd(plugin, "🦌 图鉴", "m-dex"))[0]
     assert any(isinstance(seg, Image) for seg in dex_reply.chain)
-    assert plugin.calendar_renderer.render.call_args_list[-1].args[1]["owned_total"] > 0
+    assert plugin.runtime.calendar_renderer.render.call_args_list[-1].args[1]["owned_total"] > 0
 
     hist_text = _extract_text((await _run_cmd(plugin, "🦌 抽卡历史", "m-gh"))[0])
     assert "#0001" in hist_text
@@ -128,11 +128,11 @@ async def test_legacy_db_migration_backup_and_end_to_end_flow(tmp_path: Path, mo
 
     stats_reply = (await _run_cmd(plugin, "🦌 统计", "m-stat"))[0]
     assert any(isinstance(seg, Image) for seg in stats_reply.chain)
-    assert plugin.calendar_renderer.render.call_args_list[-1].args[1]["total_pulls"] == 10
+    assert plugin.runtime.calendar_renderer.render.call_args_list[-1].args[1]["total_pulls"] == 10
 
     shop_reply = (await _run_cmd(plugin, "🦌 商店", "m-shop"))[0]
     assert any(isinstance(seg, Image) for seg in shop_reply.chain)
-    assert plugin.calendar_renderer.render.call_args_list[-1].args[1]["mileage"] == 10
+    assert plugin.runtime.calendar_renderer.render.call_args_list[-1].args[1]["mileage"] == 10
 
     help_text = _extract_text((await _run_cmd(plugin, "🦌 帮助", "m-help"))[0])
     assert "🦌 十连 快速" in help_text
@@ -143,6 +143,6 @@ async def test_legacy_db_migration_backup_and_end_to_end_flow(tmp_path: Path, mo
     assert len(legacy_hist) == 1
     legacy_cal = await _run_cmd(plugin, "🦌 月历", "m-old-cal")
     assert len(legacy_cal) == 1
-    assert plugin.calendar_renderer.render.call_args_list[-1].args[1]["total"] >= 3
+    assert plugin.runtime.calendar_renderer.render.call_args_list[-1].args[1]["total"] >= 3
 
     await plugin.terminate()

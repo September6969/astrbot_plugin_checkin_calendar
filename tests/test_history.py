@@ -160,7 +160,7 @@ async def collect(plugin, message):
 @pytest.mark.asyncio
 async def test_targeting_is_rejected_before_any_read(plugin, monkeypatch):
     history = Mock(side_effect=AssertionError("不得查询数据库"))
-    monkeypatch.setattr(plugin.store, "history", history)
+    monkeypatch.setattr(plugin.runtime.store, "history", history)
     for reply in (
         await call_history(plugin, "历史 12345 Bob", private=False),
         await call_history(plugin, "历史", components=[At(qq="bob")], private=False),
@@ -177,8 +177,8 @@ async def test_private_empty_image_and_complete_fallback_after_renderer_crash(pl
     empty = await call_history(plugin)
     assert [type(item) for item in empty.chain] == [Image]
     assert plugin.html_render.call_args.args[1]["pagination"] == "第 0 / 0 页 · 共 0 条"
-    plugin.store.change(ACTOR, "one", "add", NOW)
-    plugin.store.change(ACTOR, "undo", "undo", NOW)
+    plugin.runtime.store.change(ACTOR, "one", "add", NOW)
+    plugin.runtime.store.change(ACTOR, "undo", "undo", NOW)
     plugin.html_render.side_effect = RuntimeError("模拟 Chromium 崩溃")
     result = await call_history(plugin, "历史 2026-11")
     body = result.chain[0].text
@@ -208,7 +208,7 @@ def test_admin_cooldown_reset_does_not_change_history(tmp_path):
 
 @pytest.mark.asyncio
 async def test_repeated_own_history_in_group_and_private_during_both_cooldowns(plugin, monkeypatch):
-    ordinary = plugin.store.change(ACTOR, "first", "add", NOW)
+    ordinary = plugin.runtime.store.change(ACTOR, "first", "add", NOW)
     assert ordinary.status == "added"
     clock = NOW + timedelta(minutes=1)
 
@@ -217,20 +217,20 @@ async def test_repeated_own_history_in_group_and_private_during_both_cooldowns(p
         def now(cls, tz=None):
             return clock
 
-    monkeypatch.setattr("astrbot_plugin_checkin_calendar.main.datetime", Clock)
+    monkeypatch.setattr("astrbot_plugin_checkin_calendar.runtime.datetime", Clock)
     draw = Mock(return_value=0)
     monkeypatch.setattr("astrbot_plugin_checkin_calendar.store.secrets.randbelow", draw)
     send = Mock(side_effect=AssertionError("历史查询不会发送转盘"))
-    monkeypatch.setattr(plugin, "_send_and_recall_roulette", send)
+    monkeypatch.setattr("astrbot_plugin_checkin_calendar.adapters.checkin._send_and_recall_roulette", send)
     for group in (True, False, True):
         assert (await call_history(plugin, private=not group)).chain
         assert plugin.html_render.call_args.args[1]["metrics"][0] == ("有效判定", "1")
-    assert plugin.store.risk(ACTOR, clock).available_at
+    assert plugin.runtime.store.risk(ACTOR, clock).available_at
     draw.assert_not_called()
     clock = NOW + timedelta(hours=2)
-    assert plugin.store.change(ACTOR, "blast", "add", clock).status == "blasted"
+    assert plugin.runtime.store.change(ACTOR, "blast", "add", clock).status == "blasted"
     clock += timedelta(minutes=1)
-    assert plugin.store.risk(ACTOR, clock).blast_cooling
+    assert plugin.runtime.store.risk(ACTOR, clock).blast_cooling
     for group in (True, False, True):
         assert (await call_history(plugin, "历史 炸膛", private=not group)).chain
         data = plugin.html_render.call_args.args[1]

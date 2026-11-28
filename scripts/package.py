@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TOP_LEVEL = {"__init__.py", "main.py", "store.py", "risk.py", "database.py", "runtime.py", "presentation.py", "rendering.py", "ranking.py", "history.py", "roulette.py", "metadata.yaml", "_conf_schema.json", "requirements.txt", "requirements-dev.txt", "pyproject.toml", "README.md", "LICENSE", "VALIDATION.md", ".gitignore"}
+TOP_LEVEL = {"__init__.py", "main.py", "store.py", "risk.py", "database.py", "config.py", "runtime.py", "presentation.py", "rendering.py", "ranking.py", "history.py", "roulette.py", "metadata.yaml", "_conf_schema.json", "requirements.txt", "requirements-dev.txt", "pyproject.toml", "README.md", "LICENSE", "VALIDATION.md", ".gitignore"}
 
 
 def build(output: Path):
@@ -15,7 +15,7 @@ def build(output: Path):
     files = [p for p in ROOT.rglob("*") if p.is_file() and (
         (p.parent == ROOT and p.name in TOP_LEVEL)
         or (
-            p.relative_to(ROOT).parts[0] in {"assets", "templates", "scripts", "tests", "gacha"}
+            p.relative_to(ROOT).parts[0] in {"assets", "templates", "scripts", "tests", "gacha", "adapters"}
             and "__pycache__" not in p.parts
             and p.suffix in {".py", ".html", ".css", ".woff2", ".ttf", ".png", ".webp", ".gif", ".json", ".md", ".txt"}
         )

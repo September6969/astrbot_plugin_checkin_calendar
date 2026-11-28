@@ -1,33 +1,7 @@
-"""机器人月排行的昵称补全、图片数据与同快照文字回退。"""
-import asyncio
+"""机器人月排行的图文表现。"""
 import hashlib
-from dataclasses import replace
 
 from .presentation import clean_name, font_faces, shared_css, theme_class
-
-
-async def resolve_names(snapshot, event, store):
-    """仅补全榜上缺失昵称；查询失败保留匿名标识，不阻止出榜。"""
-    platform_name = getattr(event, 'get_platform_name', lambda: '')()
-    client = getattr(event, 'bot', None)
-    if platform_name != 'aiocqhttp' or client is None:
-        return snapshot
-    semaphore = asyncio.Semaphore(3)
-    async def resolve(entry):
-        if entry.name or not entry.user_id.isdecimal():
-            return entry
-        try:
-            async with semaphore:
-                result = await asyncio.wait_for(client.get_stranger_info(user_id=int(entry.user_id)), 2)
-            name = result.get('nickname') if isinstance(result, dict) else None
-            if not isinstance(name, str) or not name.strip():
-                return entry
-            name = clean_name(name)
-            await asyncio.to_thread(store.save_name, entry.actor, name)
-            return replace(entry, name=name)
-        except Exception:
-            return entry
-    return replace(snapshot, entries=list(await asyncio.gather(*(resolve(e) for e in snapshot.entries))))
 
 
 def ranking_payload(snapshot):
