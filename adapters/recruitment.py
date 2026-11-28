@@ -9,24 +9,31 @@ from astrbot.api.event import AstrMessageEvent
 from ..gacha.catalog import PoolUnavailableError
 from ..gacha.commands import (
     format_gacha_history,
-    format_pokedex,
-    format_shop,
-    format_stats,
     handle_exchange_command,
     handle_mold_command,
+    pokedex_text,
+    shop_text,
+    stats_text,
 )
 from ..gacha.presentation import orchestrate_ten_pull_presentation
+from ..gacha.queries import query_pokedex, query_shop, query_stats
 from ..gacha.repository import InsufficientTicketsError
-from ..gacha.views import build_pokedex_payload, build_shop_payload, build_stats_payload
+from ..gacha.views import pokedex_payload, shop_payload, stats_payload
 from ..runtime import TEMPLATES, PluginRuntime
 from .common import actor_key, event_identity, message_key, save_sender_name
 
 GACHA_ACTIONS = frozenset({"十连", "图鉴", "抽卡历史", "统计", "商店", "铸模", "兑换"})
 
-async def _gacha_card(runtime, event, template_name, build, text_fn):
-    """渲染抽卡信息卡；数据不适用或渲染失败时退回纯文本。"""
+async def _gacha_card(runtime, event, template_name, query, build, text_fn):
+    """从同一次查询生成图片，在渲染失败时用原数据回复文字。"""
     try:
-        data = await asyncio.to_thread(build)
+        result = await asyncio.to_thread(query)
+    except (sqlite3.Error, OSError, PoolUnavailableError):
+        logger.exception("[妮姬招募] %s 查询失败", template_name)
+        return event.make_result().message("招募信息暂时读取失败，请稍后重试。").use_t2i(False)
+
+    try:
+        data = await asyncio.to_thread(build, result)
         if data is not None:
             template = (TEMPLATES / template_name).read_text(encoding="utf-8")
             options = {"prefix": "gacha-card", "output_format": "webp", "target_bytes": 220_000, "soft_cap_bytes": 380_000}
@@ -37,7 +44,7 @@ async def _gacha_card(runtime, event, template_name, build, text_fn):
         raise
     except Exception as exc:
         logger.warning("[妮姬招募] %s 图片生成失败：%s", template_name, type(exc).__name__)
-    text = await asyncio.to_thread(text_fn)
+    text = text_fn(result)
     return event.make_result().message(text).use_t2i(False)
 
 
@@ -56,8 +63,9 @@ async def handle_recruitment(runtime: PluginRuntime, event: AstrMessageEvent, ac
         return await _gacha_card(
             runtime,
             event, "pokedex.html",
-            lambda: build_pokedex_payload(runtime.gacha_service, actor, args, runtime.gacha_assets),
-            lambda: format_pokedex(runtime.gacha_service, actor, args, runtime.settings.timezone),
+            lambda: query_pokedex(runtime.gacha_service, actor, args),
+            lambda result: pokedex_payload(result, runtime.gacha_assets),
+            lambda result: pokedex_text(result, runtime.settings.timezone),
         )
     if action == "抽卡历史":
         text = await asyncio.to_thread(format_gacha_history, runtime.gacha_service, actor, args, runtime.settings.timezone)
@@ -68,8 +76,8 @@ async def handle_recruitment(runtime: PluginRuntime, event: AstrMessageEvent, ac
         return await _gacha_card(
             runtime,
             event, "stats.html",
-            lambda: build_stats_payload(runtime.gacha_service, actor),
-            lambda: format_stats(runtime.gacha_service, actor, runtime.settings.timezone),
+            lambda: query_stats(runtime.gacha_service, actor),
+            stats_payload, stats_text,
         )
     if action == "商店":
         if args:
@@ -77,8 +85,9 @@ async def handle_recruitment(runtime: PluginRuntime, event: AstrMessageEvent, ac
         return await _gacha_card(
             runtime,
             event, "shop.html",
-            lambda: build_shop_payload(runtime.gacha_service, actor, now, runtime.settings.timezone, runtime.gacha_assets),
-            lambda: format_shop(runtime.gacha_service, actor, now, runtime.settings.timezone),
+            lambda: query_shop(runtime.gacha_service, actor, now),
+            lambda result: shop_payload(result, now, runtime.settings.timezone, runtime.gacha_assets),
+            lambda result: shop_text(result, runtime.settings.timezone),
         )
     if action == "铸模":
         if args:

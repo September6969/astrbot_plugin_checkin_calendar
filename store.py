@@ -364,12 +364,26 @@ class CalendarStore:
             return self._risk(con, actor, now)
 
     def month(self, actor: str, month: str) -> MonthSnapshot:
+        with closing(self._connect()) as con:
+            return self._read_month(con, actor, month)
+
+    def month_and_risk(self, actor: str, month: str, now: datetime) -> tuple[MonthSnapshot, RiskState]:
+        if not actor or now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("缺少用户身份或时区")
+        with closing(self._connect()) as con, transaction(con):
+            return self._read_month(con, actor, month), self._risk(con, actor, now)
+
+    @staticmethod
+    def _read_month(con, actor: str, month: str) -> MonthSnapshot:
         start = date.fromisoformat(month + "-01")
         if f"{start.year:04d}-{start.month:02d}" != month:
             raise ValueError("月份格式应为 YYYY-MM")
         end = date(start.year + 1, 1, 1) if start.month == 12 else date(start.year, start.month + 1, 1)
-        with closing(self._connect()) as con:
-            rows = con.execute("SELECT day, COUNT(*) FROM entries WHERE actor=? AND day>=? AND day<? AND undone=0 GROUP BY day", (actor, start.isoformat(), end.isoformat())).fetchall()
+        rows = con.execute(
+            """SELECT day, COUNT(*) FROM entries
+               WHERE actor=? AND day>=? AND day<? AND undone=0 GROUP BY day""",
+            (actor, start.isoformat(), end.isoformat()),
+        )
         counts = {int(day[-2:]): count for day, count in rows}
         return MonthSnapshot(month, counts, sum(counts.values()), len(counts))
 

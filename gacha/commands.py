@@ -5,55 +5,39 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from .catalog import CharacterRecord, PoolUnavailableError
-from .collection import apply_acquisition, enhancement_sort_key, format_collection_rank
+from .catalog import PoolUnavailableError
+from .collection import format_collection_rank
 from .repository import (
+    GOLDEN_MILEAGE_COST,
+    MOLD_LABEL_COST,
     ExchangeUnavailableError,
     InsufficientLabelsError,
     InsufficientMileageError,
     MoldPoolMaxedError,
     TenPullRecord,
 )
+from .queries import (
+    CORPORATION_LABELS,
+    RARITY_ORDER,
+    PokedexEntry,
+    PokedexPage,
+    RecruitmentStats,
+    ShopResult,
+    ambiguous_names,
+    format_local_time,
+    parse_page_token,
+    query_pokedex,
+    query_shop,
+    query_stats,
+)
 from .rewards import WalletBalance
 from .service import GachaService
 
-CORPORATION_ALIASES = {
-    "极乐净土": "ELYSION",
-    "ELYSION": "ELYSION",
-    "米西利斯": "MISSILIS",
-    "MISSILIS": "MISSILIS",
-    "泰特拉": "TETRA",
-    "TETRA": "TETRA",
-    "朝圣者": "PILGRIM",
-    "PILGRIM": "PILGRIM",
-    "反常": "ABNORMAL",
-    "ABNORMAL": "ABNORMAL",
-}
-
-CORPORATION_LABELS = {
-    "ELYSION": "极乐净土",
-    "MISSILIS": "米西利斯",
-    "TETRA": "泰特拉",
-    "PILGRIM": "朝圣者",
-    "ABNORMAL": "反常",
-}
-
-RARITY_ORDER = {"SSR": 0, "SR": 1, "R": 2}
 SOURCE_LABELS = {
     "ten_pull": "十连招募",
     "mold": "完美铸模",
     "golden_mileage": "黄金里程兑换",
 }
-
-
-def _fmt_time(utc_iso: str, tz: ZoneInfo) -> str:
-    return datetime.fromisoformat(utc_iso).astimezone(tz).strftime("%Y-%m-%d %H:%M")
-
-
-def _parse_page_token(token: str) -> int:
-    if not token.isdecimal() or int(token) < 1:
-        raise ValueError("页码必须为大于等于 1 的正整数。")
-    return int(token)
 
 
 def format_checkin_gacha_hint(wallet: WalletBalance) -> str:
@@ -90,158 +74,67 @@ def format_ten_pull_text(service: GachaService, record: TenPullRecord, tz: ZoneI
         f"收益：金票 +{record.mileage_gained} · 标签 +{record.labels_gained} "
         f"| 余额：十连 {record.wallet.available_tickets} · 金票 {record.wallet.golden_mileage} · 标签 {record.wallet.body_labels}"
     )
-    lines.append(f"时间：{_fmt_time(record.created_at, tz)}")
+    lines.append(f"时间：{format_local_time(record.created_at, tz)}")
     return "\n".join(lines)
 
 
-def _format_character_detail(
-    char: CharacterRecord,
-    inv_item,
-    tz: ZoneInfo,
-) -> str:
+def _format_character_detail(entry: PokedexEntry, tz: ZoneInfo) -> str:
+    char, item = entry.character, entry.inventory
     corp = CORPORATION_LABELS.get(char.corporation, char.corporation)
     lines = [
         f"【图鉴详情 · {char.name_cn}】",
         f"稀有度：{char.rarity} · 企业：{corp} · ID：{char.character_id}",
     ]
-    if inv_item is None:
+    if item is None:
         lines.append("状态：未解锁")
         return "\n".join(lines)
 
-    rank = format_collection_rank(char.rarity, inv_item.total_obtained)
+    rank = entry.rank
     status_text = f"{rank} · " if rank and rank != "已收录" else ""
-    lines.append(f"状态：{status_text}累计获得 {inv_item.total_obtained} 次")
-    lines.append(f"首次获得：{_fmt_time(inv_item.first_obtained_at, tz)}")
-    if inv_item.mlb_at is not None and char.rarity in {"SR", "SSR"}:
-        lines.append(f"满破达成：{_fmt_time(inv_item.mlb_at, tz)}")
-    if inv_item.core_max_at is not None and char.rarity == "SSR":
-        lines.append(f"CORE+7 达成：{_fmt_time(inv_item.core_max_at, tz)}")
-    lines.append(f"最近获得：{_fmt_time(inv_item.last_obtained_at, tz)}")
+    lines.append(f"状态：{status_text}累计获得 {item.total_obtained} 次")
+    lines.append(f"首次获得：{format_local_time(item.first_obtained_at, tz)}")
+    if item.mlb_at is not None and char.rarity in {"SR", "SSR"}:
+        lines.append(f"满破达成：{format_local_time(item.mlb_at, tz)}")
+    if item.core_max_at is not None and char.rarity == "SSR":
+        lines.append(f"CORE+7 达成：{format_local_time(item.core_max_at, tz)}")
+    lines.append(f"最近获得：{format_local_time(item.last_obtained_at, tz)}")
+    return "\n".join(lines)
+
+
+def pokedex_text(result: PokedexPage | PokedexEntry | str, tz: ZoneInfo) -> str:
+    if isinstance(result, str):
+        return result
+    if isinstance(result, PokedexEntry):
+        return _format_character_detail(result, tz)
+    counters = [f"{rarity}：{result.owned[rarity]}/{result.totals[rarity]}" for rarity in RARITY_ORDER]
+    lines = ["【妮姬收藏图鉴】", f"收藏：{result.owned_total}/{result.catalog_total}", " · ".join(counters)]
+    if not result.entries:
+        lines.append(
+            "恭喜，当前已收录图鉴中全部角色！" if result.unowned_only
+            else "当前筛选暂无已收录角色，可用 🦌 图鉴 未拥有 查看未解锁角色。"
+        )
+        return "\n".join(lines)
+    if result.unowned_only:
+        lines.append(f"筛选：未拥有（共 {result.filtered_total} 位）")
+    elif result.filter_label:
+        lines.append(f"筛选：{result.filter_label}（已拥有 {result.filtered_total} 位）")
+    for entry in result.entries:
+        char = entry.character
+        if result.unowned_only:
+            corp = CORPORATION_LABELS.get(char.corporation, char.corporation)
+            lines.append(f"[{char.rarity}] {char.name_cn}（{corp}）")
+        else:
+            rank = entry.rank
+            suffix = f" {rank}" if rank and rank != "已收录" else ""
+            lines.append(f"[{char.rarity}] {char.name_cn}{suffix}")
+    lines.append(f"第{result.page}/{result.pages}页")
     return "\n".join(lines)
 
 
 def format_pokedex(
-    service: GachaService,
-    actor: str,
-    args: list[str],
-    tz: ZoneInfo,
-    *,
-    page_size: int = 20,
+    service: GachaService, actor: str, args: list[str], tz: ZoneInfo, *, page_size: int = 20,
 ) -> str:
-    """处理 `🦌 图鉴` 及筛选、分页、单角色详情（纯文本）。"""
-    chars = service.catalog.snapshot.characters
-    inv = service.repo.get_inventory(actor)
-
-    total_by_rarity = {"SSR": 0, "SR": 0, "R": 0}
-    owned_by_rarity = {"SSR": 0, "SR": 0, "R": 0}
-    for c in chars:
-        total_by_rarity[c.rarity] += 1
-        if c.character_id in inv:
-            owned_by_rarity[c.rarity] += 1
-
-    header = [
-        "【妮姬收藏图鉴】",
-        f"收藏：{len(inv)}/{len(chars)}",
-        f"SSR：{owned_by_rarity['SSR']}/{total_by_rarity['SSR']} · "
-        f"SR：{owned_by_rarity['SR']}/{total_by_rarity['SR']} · "
-        f"R：{owned_by_rarity['R']}/{total_by_rarity['R']}",
-    ]
-
-    page = 1
-    rarity_filter: str | None = None
-    corp_filter: str | None = None
-    unowned_only = False
-
-    if args:
-        if len(args) == 1 and args[0].isdecimal():
-            try:
-                page = _parse_page_token(args[0])
-            except ValueError as exc:
-                return str(exc)
-        else:
-            first = args[0].strip()
-            upper = first.upper()
-            if upper in {"SSR", "SR", "R"}:
-                rarity_filter = upper
-            elif first in CORPORATION_ALIASES or upper in CORPORATION_ALIASES:
-                corp_filter = CORPORATION_ALIASES.get(first) or CORPORATION_ALIASES[upper]
-            elif first == "未拥有":
-                unowned_only = True
-            else:
-                query = " ".join(args).strip()
-                matches = service.catalog.find_characters_by_name(query)
-                if not matches:
-                    return f"图鉴中未找到角色：{query}"
-                if len(matches) > 1:
-                    names = "、".join(c.name_cn for c in matches[:10])
-                    more = f" 等共 {len(matches)} 位" if len(matches) > 10 else ""
-                    return f"匹配到多位角色，请指定完整名称：{names}{more}"
-                char = matches[0]
-                return _format_character_detail(char, inv.get(char.character_id), tz)
-
-            if len(args) == 2:
-                try:
-                    page = _parse_page_token(args[1])
-                except ValueError as exc:
-                    return str(exc)
-            elif len(args) > 2:
-                return "用法：🦌 图鉴 [页码 | SSR/SR/R | 企业 | 未拥有 | 角色名]"
-
-    filtered: list[CharacterRecord] = []
-    for c in chars:
-        is_owned = c.character_id in inv
-        if unowned_only:
-            if is_owned:
-                continue
-        elif not is_owned:
-            continue
-        if rarity_filter is not None and c.rarity != rarity_filter:
-            continue
-        if corp_filter is not None and c.corporation != corp_filter:
-            continue
-        filtered.append(c)
-
-    if unowned_only:
-        filtered.sort(key=lambda c: (RARITY_ORDER[c.rarity], c.character_id))
-    else:
-        filtered.sort(
-            key=lambda c: (
-                RARITY_ORDER[c.rarity],
-                -enhancement_sort_key(c.rarity, inv[c.character_id].total_obtained),
-                c.character_id,
-            )
-        )
-
-    if not filtered:
-        if unowned_only:
-            return "\n".join(header + ["恭喜，当前已收录图鉴中全部角色！"])
-        return "\n".join(header + ["当前筛选暂无已收录角色，可用 🦌 图鉴 未拥有 查看未解锁角色。"])
-
-    total_pages = (len(filtered) + page_size - 1) // page_size
-    if page > total_pages:
-        return f"页码超出范围，当前筛选共 {total_pages} 页。"
-
-    start = (page - 1) * page_size
-    slice_chars = filtered[start : start + page_size]
-
-    lines = list(header)
-    if unowned_only:
-        lines.append(f"筛选：未拥有（共 {len(filtered)} 位）")
-    elif rarity_filter or corp_filter:
-        label = rarity_filter or CORPORATION_LABELS.get(corp_filter or "", corp_filter)
-        lines.append(f"筛选：{label}（已拥有 {len(filtered)} 位）")
-
-    for c in slice_chars:
-        if unowned_only:
-            corp = CORPORATION_LABELS.get(c.corporation, c.corporation)
-            lines.append(f"[{c.rarity}] {c.name_cn}（{corp}）")
-        else:
-            rank = format_collection_rank(c.rarity, inv[c.character_id].total_obtained)
-            suffix = f" {rank}" if rank and rank != "已收录" else ""
-            lines.append(f"[{c.rarity}] {c.name_cn}{suffix}")
-
-    lines.append(f"第{page}/{total_pages}页")
-    return "\n".join(lines)
+    return pokedex_text(query_pokedex(service, actor, args, page_size=page_size), tz)
 
 
 def format_gacha_history(
@@ -268,7 +161,7 @@ def format_gacha_history(
         if len(args) != 2:
             return "用法：🦌 抽卡历史 页 <页码>"
         try:
-            page = _parse_page_token(args[1])
+            page = parse_page_token(args[1])
         except ValueError as exc:
             return str(exc)
     else:
@@ -277,7 +170,7 @@ def format_gacha_history(
         name_tokens = list(args)
         if len(name_tokens) >= 3 and name_tokens[-2] == "页":
             try:
-                acq_page = _parse_page_token(name_tokens[-1])
+                acq_page = parse_page_token(name_tokens[-1])
             except ValueError as exc:
                 return str(exc)
             name_tokens = name_tokens[:-2]
@@ -288,9 +181,7 @@ def format_gacha_history(
         if not matches:
             return f"未找到角色：{query}"
         if len(matches) > 1:
-            names = "、".join(c.name_cn for c in matches[:10])
-            more = f" 等共 {len(matches)} 位" if len(matches) > 10 else ""
-            return f"匹配到多位角色，请指定完整名称：{names}{more}"
+            return ambiguous_names(matches)
         char = matches[0]
         total, records = service.repo.list_character_acquisitions(
             actor, char.character_id, page=acq_page, page_size=acq_page_size
@@ -311,7 +202,7 @@ def format_gacha_history(
                 else rec.outcome_tag
             )
             lines.append(
-                f"{_fmt_time(rec.created_at, tz)} · {src} · {state}（累计第 {rec.after_count} 张）"
+                f"{format_local_time(rec.created_at, tz)} · {src} · {state}（累计第 {rec.after_count} 张）"
             )
         lines.append(f"第{acq_page}/{total_pages}页")
         return "\n".join(lines)
@@ -324,42 +215,34 @@ def format_gacha_history(
         return f"页码超出范围，当前共 {total_pages} 页。"
 
     lines = [f"【十连招募历史】（共 {total} 次）"]
+    characters = service.catalog.lookup_characters(cid for session in sessions for cid in session.ssr_character_ids)
     for sess in sessions:
         ssr_names = [
-            (service.catalog.get_character(cid).name_cn if service.catalog.get_character(cid) else f"ID:{cid}")
+            characters[cid].name_cn if cid in characters else f"ID:{cid}"
             for cid in sess.ssr_character_ids
         ]
         ssr_desc = "、".join(ssr_names) if ssr_names else "无"
         lines.append(
-            f"#{sess.session_id:04d} · {_fmt_time(sess.created_at, tz)} · "
+            f"#{sess.session_id:04d} · {format_local_time(sess.created_at, tz)} · "
             f"SSR {sess.ssr_count}/SR {sess.sr_count}/R {sess.r_count} · SSR：{ssr_desc}"
         )
     lines.append(f"第{page}/{total_pages}页 · 查看详情：🦌 抽卡历史 编号")
     return "\n".join(lines)
 
 
-def format_stats(service: GachaService, actor: str, tz: ZoneInfo) -> str:
-    """处理 `🦌 统计`（仅正常十连参与 SSR 出率统计，铸模与兑换独立展示）。"""
-    stats = service.repo.get_pull_stats(actor)
-    wallet = service.repo.get_wallet(actor)
-    next_rates = service.engine.model.compute_rates(stats.total_pulls, stats.total_ssr)
-
-    if stats.total_pulls == 0:
-        actual_rate_text = "未产生统计"
-    else:
-        actual_rate_text = f"{(stats.total_ssr / stats.total_pulls) * 100:.2f}%"
-
-    expected_ssr = 0.04 * stats.total_pulls
-    deviation = expected_ssr - stats.total_ssr
-
+def stats_text(result: RecruitmentStats) -> str:
+    stats, wallet = result.pulls, result.wallet
+    actual_rate_text = (
+        f"{result.actual_ssr_percent:.2f}%" if result.actual_ssr_percent is not None else "未产生统计"
+    )
     lines = [
         "【个人招募统计】",
         f"可用十连资格：{wallet.available_tickets} 次（打卡进度 {wallet.checkin_progress}/2"
         + (f"，待抵扣 {wallet.debt_tickets} 次" if wallet.debt_tickets else "")
         + "）",
         f"累计正常招募：{stats.total_pulls} 抽（SSR {stats.total_ssr} / SR {stats.total_sr} / R {stats.total_r}）",
-        f"实际 SSR 出率：{actual_rate_text} · 理论期望 0.04N：{expected_ssr:.2f} · 期望偏差：{deviation:+.2f}",
-        f"下一抽 SSR 仓检概率：{next_rates.p_ssr * 100:.2f}%（算法：{service.engine.model.algorithm_version}）",
+        f"实际 SSR 出率：{actual_rate_text} · 理论期望 0.04N：{result.expected_ssr:.2f} · 期望偏差：{result.ssr_deviation:+.2f}",
+        f"下一抽 SSR 仓检概率：{result.next_ssr_percent:.2f}%（算法：{result.algorithm}）",
         f"连续未出 SSR：当前 {stats.current_no_ssr_streak} 抽 · 历史最长 {stats.max_no_ssr_streak} 抽",
         f"单次十连最多 SSR：{stats.max_ssr_in_ten_pull} 位",
         f"完美铸模开启：{stats.mold_count} 次 · 黄金里程兑换：{stats.mileage_exchange_count} 次",
@@ -367,34 +250,34 @@ def format_stats(service: GachaService, actor: str, tz: ZoneInfo) -> str:
     return "\n".join(lines)
 
 
-def format_shop(service: GachaService, actor: str, now: datetime, tz: ZoneInfo) -> str:
-    """处理 `🦌 商店`（纯文本）。"""
-    wallet = service.repo.get_wallet(actor)
+def format_stats(service: GachaService, actor: str, tz: ZoneInfo) -> str:
+    return stats_text(query_stats(service, actor))
+
+
+def shop_text(result: ShopResult, tz: ZoneInfo) -> str:
+    wallet = result.wallet
     lines = [
         "【里程与铸模商店】",
         f"黄金里程券：{wallet.golden_mileage} 张 · 躯体标签：{wallet.body_labels}",
         f"可用十连资格：{wallet.available_tickets} 次（打卡进度 {wallet.checkin_progress}/2"
         + (f"，待抵扣 {wallet.debt_tickets} 次" if wallet.debt_tickets else "")
         + "）",
-        "1) 完美铸模：6000 躯体标签 -> 必得 1 位铸模池 SSR（指令：🦌 铸模）",
+        f"1) 完美铸模：{MOLD_LABEL_COST} 躯体标签 -> 必得 1 位铸模池 SSR（指令：🦌 铸模）",
     ]
-
-    try:
-        active_mileage = service.catalog.get_active_golden_mileage(now)
-    except PoolUnavailableError as exc:
-        lines.append(f"2) 黄金里程兑换（200 金票）：暂不可用（{exc}）")
-        return "\n".join(lines)
-
-    if not active_mileage:
-        lines.append("2) 黄金里程兑换（200 金票）：当前暂无已核验的当期 UP 兑换名单。")
+    if result.unavailable is not None:
+        lines.append(f"2) 黄金里程兑换（{GOLDEN_MILEAGE_COST} 金票）：暂不可用（{result.unavailable}）")
+    elif not result.offers:
+        lines.append(f"2) 黄金里程兑换（{GOLDEN_MILEAGE_COST} 金票）：当前暂无已核验的当期 UP 兑换名单。")
     else:
-        lines.append("2) 黄金里程兑换（200 金票/位，指令：🦌 兑换 角色名）：")
-        for entry in active_mileage:
-            char = service.catalog.get_character(entry.character_id)
-            name = char.name_cn if char is not None else f"ID:{entry.character_id}"
-            until = _fmt_time(entry.effective_until, tz)
-            lines.append(f"   - {name}（{entry.banner_name}，截至 {until}）")
+        lines.append(f"2) 黄金里程兑换（{GOLDEN_MILEAGE_COST} 金票/位，指令：🦌 兑换 角色名）：")
+        for offer in result.offers:
+            until = format_local_time(offer.entry.effective_until, tz)
+            lines.append(f"   - {offer.display_name}（{offer.entry.banner_name}，截至 {until}）")
     return "\n".join(lines)
+
+
+def format_shop(service: GachaService, actor: str, now: datetime, tz: ZoneInfo) -> str:
+    return shop_text(query_shop(service, actor, now), tz)
 
 
 def handle_mold_command(
@@ -419,11 +302,11 @@ def handle_mold_command(
     lines.append(f"获得 SSR：{name}（{res.outcome_tag} · {rank}）")
     if res.labels_refunded:
         lines.append(
-            f"消耗：6000 标签 · 溢出返还：+{res.labels_refunded} 标签 · 净变化：{res.net_labels_delta:+d} 标签"
+            f"消耗：{res.cost_amount} 标签 · 溢出返还：+{res.labels_refunded} 标签 · 净变化：{res.net_labels_delta:+d} 标签"
         )
     else:
-        lines.append(f"消耗：6000 标签 · 净变化：{res.net_labels_delta:+d} 标签")
-    lines.append(f"剩余躯体标签：{res.wallet.body_labels} · 时间：{_fmt_time(res.created_at, tz)}")
+        lines.append(f"消耗：{res.cost_amount} 标签 · 净变化：{res.net_labels_delta:+d} 标签")
+    lines.append(f"剩余躯体标签：{res.wallet.body_labels} · 时间：{format_local_time(res.created_at, tz)}")
     return "\n".join(lines)
 
 
@@ -450,11 +333,11 @@ def handle_exchange_command(
         lines.append("（这条消息已处理，以下为当时结果，未重复扣除金票）")
     lines.append(f"兑换 SSR：{name}（{res.outcome_tag} · {rank}）")
     if res.labels_refunded:
-        lines.append(f"消耗：200 金票 · 溢出返还：+{res.labels_refunded} 躯体标签")
+        lines.append(f"消耗：{res.cost_amount} 金票 · 溢出返还：+{res.labels_refunded} 躯体标签")
     else:
-        lines.append("消耗：200 金票")
+        lines.append(f"消耗：{res.cost_amount} 金票")
     lines.append(
         f"剩余：黄金里程 {res.wallet.golden_mileage} 张 · 躯体标签 {res.wallet.body_labels} · "
-        f"时间：{_fmt_time(res.created_at, tz)}"
+        f"时间：{format_local_time(res.created_at, tz)}"
     )
     return "\n".join(lines)

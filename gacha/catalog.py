@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -321,8 +322,7 @@ class CatalogManager:
     def __init__(self, builtin_path: Path, runtime_dir: Path | None = None):
         self.builtin_path = Path(builtin_path)
         self.runtime_dir = Path(runtime_dir) if runtime_dir is not None else None
-        self._snapshot: PoolSnapshot | None = None
-        self._by_id: dict[int, CharacterRecord] = {}
+        self._current: tuple[PoolSnapshot, dict[int, CharacterRecord]] | None = None
         self.reload()
 
     @property
@@ -335,9 +335,10 @@ class CatalogManager:
 
     @property
     def snapshot(self) -> PoolSnapshot:
-        if self._snapshot is None:
+        current = self._current
+        if current is None:
             raise PoolUnavailableError("尚未加载有效卡池快照")
-        return self._snapshot
+        return current[0]
 
     def reload(self) -> PoolSnapshot:
         path = self.current_path
@@ -348,8 +349,7 @@ class CatalogManager:
         except (OSError, json.JSONDecodeError) as exc:
             raise SnapshotValidationError(f"读取卡池快照失败: {path}") from exc
         parsed = parse_and_validate_snapshot(raw)
-        self._snapshot = parsed
-        self._by_id = {c.character_id: c for c in parsed.characters}
+        self._current = parsed, {char.character_id: char for char in parsed.characters}
         return parsed
 
     def install_snapshot(self, raw_bytes: bytes) -> PoolSnapshot:
@@ -373,14 +373,13 @@ class CatalogManager:
         _atomic_write_bytes(version_file, canonical_bytes)
         _atomic_write_bytes(self.runtime_dir / "current.json", canonical_bytes)
 
-        self._snapshot = parsed
-        self._by_id = {c.character_id: c for c in parsed.characters}
+        self._current = parsed, {char.character_id: char for char in parsed.characters}
         return parsed
 
-    def _require_active(self, now: datetime) -> PoolSnapshot:
+    def _require_active(self, now: datetime, snapshot: PoolSnapshot | None = None) -> PoolSnapshot:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("校验卡池有效期需要带时区的 datetime")
-        snap = self.snapshot
+        snap = self.snapshot if snapshot is None else snapshot
         eff_from = datetime.fromisoformat(snap.effective_from)
         if now < eff_from:
             raise PoolUnavailableError(f"当前卡池快照尚未生效（{snap.effective_from}）")
@@ -398,8 +397,10 @@ class CatalogManager:
     def get_mold_snapshot(self, now: datetime) -> PoolSnapshot:
         return self._require_active(now)
 
-    def get_active_golden_mileage(self, now: datetime) -> tuple[GoldenMileageEntry, ...]:
-        snap = self._require_active(now)
+    def get_active_golden_mileage(
+        self, now: datetime, *, snapshot: PoolSnapshot | None = None,
+    ) -> tuple[GoldenMileageEntry, ...]:
+        snap = self._require_active(now, snapshot)
         active: list[GoldenMileageEntry] = []
         for entry in snap.golden_mileage_shop:
             start = datetime.fromisoformat(entry.effective_from)
@@ -409,16 +410,33 @@ class CatalogManager:
         return tuple(active)
 
     def get_character(self, character_id: int) -> CharacterRecord | None:
-        return self._by_id.get(character_id)
+        current = self._current
+        return current[1].get(character_id) if current is not None else None
 
-    def find_characters_by_name(self, query: str) -> list[CharacterRecord]:
+    def lookup_characters(
+        self, character_ids: Iterable[int], *, snapshot: PoolSnapshot | None = None,
+    ) -> dict[int, CharacterRecord]:
+        """为一条回复固定角色资料，避免切换快照时混用两套索引。"""
+        current = self._current
+        if current is not None and (snapshot is None or snapshot is current[0]):
+            by_id = current[1]
+            return {cid: by_id[cid] for cid in set(character_ids) if cid in by_id}
+        if snapshot is None:
+            return {}
+        wanted = set(character_ids)
+        return {char.character_id: char for char in snapshot.characters if char.character_id in wanted}
+
+    def find_characters_by_name(
+        self, query: str, *, snapshot: PoolSnapshot | None = None,
+    ) -> list[CharacterRecord]:
         """按中文/繁中/英文/key 精确匹配优先；无精确命中时返回所有子串匹配供消歧。"""
         needle = query.strip().casefold()
         if not needle:
             return []
+        characters = (self.snapshot if snapshot is None else snapshot).characters
         exact = [
             char
-            for char in self.snapshot.characters
+            for char in characters
             if needle
             in {
                 char.name_cn.casefold(),
@@ -431,7 +449,7 @@ class CatalogManager:
             return sorted(exact, key=lambda c: c.character_id)
         partial = [
             char
-            for char in self.snapshot.characters
+            for char in characters
             if needle in char.name_cn.casefold()
             or needle in char.name_zh_tw.casefold()
             or needle in char.name_en.casefold()

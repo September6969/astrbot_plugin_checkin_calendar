@@ -7,6 +7,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from itertools import groupby
 from pathlib import Path
 from typing import Callable
 
@@ -196,6 +197,12 @@ class GachaRepository:
         with closing(self._connect()) as con, transaction(con):
             return read_stats(con, actor)
 
+    def get_stats_and_wallet(self, actor: str) -> tuple[PullStatsRecord, WalletBalance]:
+        if not actor:
+            raise ValueError("缺少用户身份")
+        with closing(self._connect()) as con, transaction(con):
+            return read_stats(con, actor), read_wallet(con, actor)
+
     def get_inventory(self, actor: str) -> dict[int, InventoryItemRecord]:
         if not actor:
             raise ValueError("缺少用户身份")
@@ -215,33 +222,36 @@ class GachaRepository:
             total = int(
                 con.execute("SELECT COUNT(*) FROM gacha_sessions WHERE actor=?", (actor,)).fetchone()[0]
             )
+            offset = (page - 1) * page_size
+            if offset >= total:
+                return total, []
             rows = con.execute(
-                """SELECT id, ssr_count, sr_count, r_count, created_at
-                   FROM gacha_sessions WHERE actor=?
-                   ORDER BY id DESC LIMIT ? OFFSET ?""",
-                (actor, page_size, (page - 1) * page_size),
-            ).fetchall()
-            summaries: list[SessionSummaryRecord] = []
-            for r in rows:
-                sid = int(r[0])
-                ssr_rows = con.execute(
-                    "SELECT character_id FROM gacha_results WHERE session_id=? AND rarity='SSR' ORDER BY slot ASC",
-                    (sid,),
-                ).fetchall()
-                summaries.append(
-                    SessionSummaryRecord(
-                        session_id=sid,
-                        ssr_count=int(r[1]),
-                        sr_count=int(r[2]),
-                        r_count=int(r[3]),
-                        ssr_character_ids=tuple(int(x[0]) for x in ssr_rows),
-                        created_at=str(r[4]),
-                    )
-                )
+                """WITH current_page AS (
+                       SELECT id, ssr_count, sr_count, r_count, created_at
+                       FROM gacha_sessions WHERE actor=? ORDER BY id DESC LIMIT ? OFFSET ?
+                   )
+                   SELECT p.id, p.ssr_count, p.sr_count, p.r_count, p.created_at, r.character_id
+                   FROM current_page p
+                   LEFT JOIN gacha_results r ON r.session_id=p.id AND r.rarity='SSR'
+                   ORDER BY p.id DESC, r.slot ASC""",
+                (actor, min(page_size, total - offset), offset),
+            )
+            summaries = []
+            for session_id, page_rows in groupby(rows, key=lambda row: row[0]):
+                group = list(page_rows)
+                _, ssr, sr, r, created_at, _ = group[0]
+                summaries.append(SessionSummaryRecord(
+                    session_id=int(session_id),
+                    ssr_count=int(ssr),
+                    sr_count=int(sr),
+                    r_count=int(r),
+                    ssr_character_ids=tuple(int(row[5]) for row in group if row[5] is not None),
+                    created_at=str(created_at),
+                ))
             return total, summaries
 
     def get_session_detail(self, actor: str, session_id: int) -> TenPullRecord | None:
-        if not actor or session_id < 1:
+        if not actor or not 1 <= session_id <= (1 << 63) - 1:
             return None
         with closing(self._connect()) as con, transaction(con):
             row = con.execute(
@@ -291,12 +301,15 @@ class GachaRepository:
                     (actor, character_id),
                 ).fetchone()[0]
             )
+            offset = (page - 1) * page_size
+            if offset >= total:
+                return total, []
             rows = con.execute(
                 """SELECT id, actor, character_id, rarity, source, session_id, slot,
                           before_count, after_count, outcome_tag, labels_delta, mileage_delta, created_at
                    FROM gacha_acquisitions WHERE actor=? AND character_id=?
                    ORDER BY id DESC LIMIT ? OFFSET ?""",
-                (actor, character_id, page_size, (page - 1) * page_size),
+                (actor, character_id, min(page_size, total - offset), offset),
             ).fetchall()
             records = [
                 AcquisitionRecord(

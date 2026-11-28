@@ -105,7 +105,7 @@ def test_pokedex_stats_and_shop_payloads(tmp_path: Path):
     assert shop_day["mold_pct"] == 100.0
     assert shop_day["mileage_pct"] == 100.0
 
-    def _raise_unavailable(_now):
+    def _raise_unavailable(_now, *, snapshot=None):
         raise PoolUnavailableError("卡池尚未同步")
 
     service.catalog.get_active_golden_mileage = _raise_unavailable  # type: ignore[method-assign]

@@ -134,15 +134,16 @@ async def handle_checkin(runtime: PluginRuntime, event: AstrMessageEvent, action
             yield event.make_result().at(name, user).message("\n" + message).use_t2i(False)
             return
     try:
-        snapshot = await asyncio.to_thread(runtime.store.month, actor, month)
         if action == "状态":
-            state = await asyncio.to_thread(runtime.store.risk, actor, now)
+            snapshot, state = await asyncio.to_thread(runtime.store.month_and_risk, actor, month, now)
             message = f"下次有效打卡炸膛概率：{format_probability(state.risk_percent)} · 当天 {state.today_count} 次 · 近72小时 {state.recent_count} 次（含已撤销）"
             if state.available_at:
                 deadline = datetime.fromisoformat(state.available_at).astimezone(runtime.settings.timezone).strftime("%m-%d %H:%M:%S")
                 message += f"\n{'炸膛' if state.blast_cooling else '普通'}冷却至 {deadline}（{runtime.settings.timezone.key}）"
             else:
                 message += "\n当前无冷却。"
+        else:
+            snapshot = await asyncio.to_thread(runtime.store.month, actor, month)
     except (sqlite3.Error, OSError):
         logger.exception("[打卡月历] 读取月历异常")
         yield event.plain_result((message + "。" if message else "") + "月历暂时读取失败，请稍后用 🦌 月历 查询。")
