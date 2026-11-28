@@ -190,10 +190,11 @@ async def test_roulette_failure_still_persists_history(plugin, tmp_path, monkeyp
     if failure == "render":
         render.side_effect = TimeoutError
     plugin.runtime.roulette_renderer = SimpleNamespace(render=render)
-    busy = None
+    release = None
     if failure == "busy":
-        busy = asyncio.get_running_loop().create_future()
-        plugin.runtime._roulette_task = busy
+        from threading import Event
+        release = Event()
+        assert plugin.runtime.animations.start_gif(release.wait, 2) is not None
 
     async def delayed_send(**kwargs):
         await asyncio.sleep(60)
@@ -202,8 +203,9 @@ async def test_roulette_failure_still_persists_history(plugin, tmp_path, monkeyp
     try:
         reply = (await replies(plugin, _bot_event(msg_id="failure", bot=bot)))[0]
     finally:
-        if busy is not None:
-            busy.cancel()
+        if release is not None:
+            release.set()
+            await plugin.runtime.animations.close()
     assert [type(x) for x in reply.chain] == [At, Plain, MsgImage]
     actor = json.dumps(["qq-1", "bot1", "987654"])
     records = plugin.runtime.store.history(actor, None, False, 1).records

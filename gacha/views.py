@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -50,17 +49,6 @@ def _finish(data: dict[str, Any], now: datetime | None = None) -> dict[str, Any]
     return data
 
 
-def _portrait(resolver: PortraitAssetResolver, resource_id: int) -> tuple[str | None, str]:
-    res = resolver.resolve(resource_id)
-    if res.path is None:
-        return None, "placeholder"
-    try:
-        raw = res.path.read_bytes()
-    except OSError:
-        return None, "placeholder"
-    return "data:image/webp;base64," + base64.b64encode(raw).decode("ascii"), res.kind
-
-
 def pokedex_payload(
     result: PokedexPage | PokedexEntry | str, resolver: PortraitAssetResolver,
 ) -> dict[str, Any] | None:
@@ -69,7 +57,7 @@ def pokedex_payload(
     cards = []
     for entry in result.entries:
         char, item = entry.character, entry.inventory
-        uri, kind = _portrait(resolver, char.resource_id)
+        uri, kind = resolver.embedded_image(char.resource_id)
         cards.append({
             "name": char.name_cn,
             "rarity": char.rarity,
@@ -147,7 +135,7 @@ def shop_payload(
     wallet = result.wallet
     ups = []
     for offer in result.offers:
-        uri, kind = _portrait(resolver, offer.character.resource_id) if offer.character else (None, "placeholder")
+        uri, kind = resolver.embedded_image(offer.character.resource_id) if offer.character else (None, "placeholder")
         ups.append({
             "name": offer.display_name,
             "banner": offer.entry.banner_name,

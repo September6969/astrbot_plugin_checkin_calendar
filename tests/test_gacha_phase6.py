@@ -15,13 +15,14 @@ import pytest
 from PIL import Image
 
 from astrbot.core.message.message_event_result import MessageEventResult
+from astrbot_plugin_checkin_calendar.adapters.recruitment_delivery import orchestrate_ten_pull_presentation
 from astrbot_plugin_checkin_calendar.gacha.assets import PortraitAssetResolver
+from astrbot_plugin_checkin_calendar.rendering_jobs import AnimationRuntime
 from astrbot_plugin_checkin_calendar.gacha.catalog import CatalogManager
 from astrbot_plugin_checkin_calendar.gacha.engine import PullEngine
 from astrbot_plugin_checkin_calendar.gacha.presentation import (
     DEFAULT_INTRO_DIR,
     GachaGifRenderer,
-    orchestrate_ten_pull_presentation,
 )
 from astrbot_plugin_checkin_calendar.gacha.repository import GachaRepository
 from astrbot_plugin_checkin_calendar.gacha.service import GachaService
@@ -113,6 +114,7 @@ async def test_orchestration_normal_fast_and_degradation_paths(tmp_path: Path):
     service, record = _prepare_ten_pull_record(tmp_path)
     resolver = PortraitAssetResolver(tmp_path / "empty_assets")
     gif_renderer = GachaGifRenderer()
+    animations = AnimationRuntime()
 
     result_file = tmp_path / "result.webp"
     result_file.write_bytes(b"RIFF\x00\x00\x00\x00WEBPfake")
@@ -138,6 +140,7 @@ async def test_orchestration_normal_fast_and_degradation_paths(tmp_path: Path):
         calendar_renderer=cal_renderer,
         gif_renderer=gif_renderer,
         resolver=resolver,
+        animations=animations,
         owner_name="测试玩家",
         tz=TZ,
         fast_mode=False,
@@ -159,6 +162,7 @@ async def test_orchestration_normal_fast_and_degradation_paths(tmp_path: Path):
         calendar_renderer=cal_renderer,
         gif_renderer=gif_renderer,
         resolver=resolver,
+        animations=animations,
         owner_name="测试玩家",
         tz=TZ,
         fast_mode=True,
@@ -183,6 +187,7 @@ async def test_orchestration_normal_fast_and_degradation_paths(tmp_path: Path):
         calendar_renderer=cal_renderer,
         gif_renderer=broken_gif,
         resolver=resolver,
+        animations=animations,
         owner_name="测试玩家",
         tz=TZ,
         fast_mode=False,
@@ -207,6 +212,7 @@ async def test_orchestration_normal_fast_and_degradation_paths(tmp_path: Path):
         calendar_renderer=broken_cal,
         gif_renderer=gif_renderer,
         resolver=resolver,
+        animations=animations,
         owner_name="测试玩家",
         tz=TZ,
         fast_mode=False,
@@ -235,6 +241,7 @@ async def test_orchestration_normal_fast_and_degradation_paths(tmp_path: Path):
         calendar_renderer=cal_renderer,
         gif_renderer=gif_renderer,
         resolver=resolver,
+        animations=animations,
         owner_name="测试玩家",
         tz=TZ,
         fast_mode=False,

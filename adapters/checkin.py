@@ -1,7 +1,6 @@
 """签到、历史与排行榜的 AstrBot 命令适配。"""
 
 import asyncio
-import base64
 import math
 import sqlite3
 from datetime import datetime
@@ -19,6 +18,7 @@ from ..ranking import ranking_payload, ranking_text
 from ..roulette import ROULETTE_MIN_VIEW_SECONDS
 from ..runtime import TEMPLATES, PluginRuntime
 from .common import actor_key, event_identity, message_key, resolve_names, save_sender_name
+from .onebot import OneBotDelivery, image_segment
 
 ROULETTE_RENDER_TIMEOUT = 8
 ROULETTE_SEND_TIMEOUT = 5
@@ -239,45 +239,32 @@ async def _ranking(runtime, event, platform, bot, month):
 async def _send_and_recall_roulette(runtime, event: AstrMessageEvent, result, animation_key: str) -> None:
     if not runtime.settings.roulette_enabled:
         return
-    if getattr(event, "get_platform_name", lambda: "")() != "aiocqhttp":
-        return
     renderer = getattr(runtime, "roulette_renderer", None)
-    bot = getattr(event, "bot", None)
-    if renderer is None or bot is None:
+    delivery = OneBotDelivery.from_event(event)
+    if renderer is None or delivery is None:
         return
-
-    group_id = event.get_group_id()
-    target = str(group_id or event.get_sender_id())
-    if not target.isdecimal():
-        return
-    # 超时后 CPU 任务可以收尾。期间跳过新演出，避免堆积渲染请求。
-    previous_task = getattr(runtime, "_roulette_task", None)
-    if previous_task is not None and not previous_task.done():
-        return
-    task = asyncio.create_task(asyncio.to_thread(
+    job = runtime.animations.start_gif(
         renderer.render, result.risk_percent, result.status == "blasted", animation_key=animation_key,
-    ))
-    task.add_done_callback(lambda completed: None if completed.cancelled() else completed.exception())
-    runtime._roulette_task = task
-
+    )
+    if job is None:
+        return
     try:
-        gif_path = await asyncio.wait_for(asyncio.shield(task), timeout=ROULETTE_RENDER_TIMEOUT)
+        gif_path = await asyncio.wait_for(asyncio.shield(job), timeout=ROULETTE_RENDER_TIMEOUT)
+        if runtime.animations.closed:
+            return
         payload = await asyncio.to_thread(Path(gif_path).read_bytes)
-        # NapCat 与 AstrBot 在不同容器，之前的本地文件 URI 不可跨容器读取。
-        message = [{"type": "image", "data": {"file": "base64://" + base64.b64encode(payload).decode("ascii")}}]
-        raw_event = getattr(event.message_obj, "raw_message", None)
-        self_id = raw_event.get("self_id") if hasattr(raw_event, "get") else None
-        routing = {"self_id": self_id} if self_id else {}
-        send = (
-            bot.send_group_msg(group_id=int(target), message=message, **routing) if group_id
-            else bot.send_private_msg(user_id=int(target), message=message, **routing)
-        )
-        response = await asyncio.wait_for(send, timeout=ROULETTE_SEND_TIMEOUT)
-        message_id = response.get("message_id") if isinstance(response, dict) else None
+        if runtime.animations.closed:
+            return
+        message_id = await delivery.send([image_segment(payload)], ROULETTE_SEND_TIMEOUT)
         if message_id is not None:
-            delay = runtime.settings.roulette_delay_seconds
-            if delay:
-                await asyncio.sleep(max(delay, ROULETTE_MIN_VIEW_SECONDS))
-            await asyncio.wait_for(bot.delete_msg(message_id=message_id, **routing), timeout=ROULETTE_RECALL_TIMEOUT)
+            try:
+                delay = runtime.settings.roulette_delay_seconds
+                if delay:
+                    await asyncio.sleep(max(delay, ROULETTE_MIN_VIEW_SECONDS))
+            finally:
+                try:
+                    await delivery.recall(message_id, ROULETTE_RECALL_TIMEOUT)
+                except Exception as exc:
+                    logger.warning("[打卡月历] 转盘撤回失败：%s", type(exc).__name__)
     except Exception as exc:
         logger.warning("[打卡月历] 转盘动画展示失败：%s", type(exc).__name__)

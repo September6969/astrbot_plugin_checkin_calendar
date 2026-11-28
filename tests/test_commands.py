@@ -14,6 +14,7 @@ from astrbot.core.message.message_event_result import MessageEventResult
 
 from astrbot_plugin_checkin_calendar.config import PluginSettings
 from astrbot_plugin_checkin_calendar.main import CheckinCalendarPlugin
+from astrbot_plugin_checkin_calendar.rendering_jobs import AnimationRuntime
 from astrbot_plugin_checkin_calendar.runtime import PluginRuntime
 from astrbot_plugin_checkin_calendar.store import CalendarStore
 from astrbot_plugin_checkin_calendar.rendering import CalendarRenderer
@@ -25,6 +26,7 @@ def plugin(tmp_path):
     runtime = instance.runtime = PluginRuntime.__new__(PluginRuntime)
     runtime.store = CalendarStore(tmp_path / "calendar.sqlite3")
     runtime.settings = PluginSettings()
+    runtime.animations = AnimationRuntime()
     runtime.template = (Path(__file__).parents[1] / "templates/calendar.html").read_text(encoding="utf-8")
     instance.html_render = AsyncMock(return_value="rendered.png")
     runtime.calendar_renderer = SimpleNamespace(render=instance.html_render, close=AsyncMock())

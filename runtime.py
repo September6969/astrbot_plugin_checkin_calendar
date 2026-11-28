@@ -13,6 +13,7 @@ from .gacha.repository import GachaRepository
 from .gacha.rewards import apply_checkin_event
 from .gacha.service import GachaService
 from .rendering import CalendarRenderer
+from .rendering_jobs import AnimationRuntime
 from .roulette import RouletteRenderer
 from .store import CalendarStore
 
@@ -50,6 +51,7 @@ class PluginRuntime:
         self.gacha_assets = PortraitAssetResolver(data_dir / "nikke_assets")
         output_dir = data_dir / "rendered"
         self.calendar_renderer = CalendarRenderer(output_dir)
+        self.animations = AnimationRuntime()
         self.gacha_gif_renderer = GachaGifRenderer(gacha_assets_dir, output_dir=output_dir)
         self.roulette_renderer = RouletteRenderer(output_dir)
         self.template = (TEMPLATES / "calendar.html").read_text(encoding="utf-8")
@@ -58,4 +60,7 @@ class PluginRuntime:
         return datetime.now(self.settings.timezone)
 
     async def close(self):
-        await self.calendar_renderer.close()
+        try:
+            await self.animations.close()
+        finally:
+            await self.calendar_renderer.close()

@@ -23,12 +23,14 @@ from .queries import (
     PokedexPage,
     RecruitmentStats,
     ShopResult,
+    TenPullResult,
     ambiguous_names,
     format_local_time,
     parse_page_token,
     query_pokedex,
     query_shop,
     query_stats,
+    resolve_ten_pull,
 )
 from .rewards import WalletBalance
 from .service import GachaService
@@ -49,24 +51,25 @@ def format_checkin_gacha_hint(wallet: WalletBalance) -> str:
 
 
 def format_ten_pull_text(service: GachaService, record: TenPullRecord, tz: ZoneInfo) -> str:
-    """纯文本十连结果（用于结果图失败降级及测试核对）。"""
+    return ten_pull_text(resolve_ten_pull(service, record), tz)
+
+
+def ten_pull_text(result: TenPullResult, tz: ZoneInfo) -> str:
+    record = result.record
     lines = [f"【十连招募结果 #{record.session_id:04d}】"]
     if record.replay:
         lines.append("（这条消息已处理，以下为当时结果，未重复消耗资格）")
-    for slot in record.slots:
-        char = service.catalog.get_character(slot.character_id)
-        name = char.name_cn if char is not None else f"ID:{slot.character_id}"
+    for item in result.items:
+        slot = item.slot
         if slot.outcome_tag == "OVERFLOW":
             status = f"溢出 +{slot.labels_gained} 标签"
         elif slot.outcome_tag == "NEW":
             status = "NEW"
         else:
-            status = format_collection_rank(slot.rarity, slot.after_count)
-            if slot.rarity == "SSR" and slot.after_count == 4:
+            status = item.rank
+            if item.full_limit_break:
                 status += " (满破)"
-            elif slot.rarity == "SR" and slot.after_count == 3:
-                status += " (满破)"
-        lines.append(f"{slot.slot:02d}. [{slot.rarity}] {name} · {status}")
+        lines.append(f"{slot.slot:02d}. [{slot.rarity}] {item.name} · {status}")
     lines.append(
         f"汇总：SSR {record.ssr_count} · SR {record.sr_count} · R {record.r_count}"
     )

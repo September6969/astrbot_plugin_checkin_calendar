@@ -15,12 +15,12 @@ from ..gacha.commands import (
     shop_text,
     stats_text,
 )
-from ..gacha.presentation import orchestrate_ten_pull_presentation
 from ..gacha.queries import query_pokedex, query_shop, query_stats
 from ..gacha.repository import InsufficientTicketsError
 from ..gacha.views import pokedex_payload, shop_payload, stats_payload
 from ..runtime import TEMPLATES, PluginRuntime
 from .common import actor_key, event_identity, message_key, save_sender_name
+from .recruitment_delivery import orchestrate_ten_pull_presentation
 
 GACHA_ACTIONS = frozenset({"十连", "图鉴", "抽卡历史", "统计", "商店", "铸模", "兑换"})
 
@@ -120,6 +120,7 @@ async def handle_recruitment(runtime: PluginRuntime, event: AstrMessageEvent, ac
         calendar_renderer=runtime.calendar_renderer,
         gif_renderer=getattr(runtime, "gacha_gif_renderer", None),
         resolver=runtime.gacha_assets,
+        animations=runtime.animations,
         owner_name=event.get_sender_name() or "我",
         tz=runtime.settings.timezone,
         fast_mode=fast_mode or record.replay,

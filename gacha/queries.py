@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from .catalog import CharacterRecord, GoldenMileageEntry, PoolUnavailableError
 from .collection import enhancement_sort_key, format_collection_rank
-from .repository import InventoryItemRecord, PullStatsRecord
+from .repository import InventoryItemRecord, PullStatsRecord, SessionSlotRecord, TenPullRecord
 from .rewards import WalletBalance
 from .service import GachaService
 
@@ -206,3 +206,32 @@ def query_shop(service: GachaService, actor: str, now: datetime) -> ShopResult:
         return ShopResult(wallet, ())
     characters = service.catalog.lookup_characters((entry.character_id for entry in active), snapshot=snapshot)
     return ShopResult(wallet, tuple(MileageOffer(entry, characters.get(entry.character_id)) for entry in active))
+
+
+@dataclass(frozen=True)
+class TenPullItem:
+    slot: SessionSlotRecord
+    character: CharacterRecord | None
+
+    @property
+    def name(self) -> str:
+        return self.character.name_cn if self.character is not None else f"ID:{self.slot.character_id}"
+
+    @property
+    def rank(self) -> str:
+        return format_collection_rank(self.slot.rarity, self.slot.after_count)
+
+    @property
+    def full_limit_break(self) -> bool:
+        return (self.slot.rarity, self.slot.after_count) in {("SSR", 4), ("SR", 3)}
+
+
+@dataclass(frozen=True)
+class TenPullResult:
+    record: TenPullRecord
+    items: tuple[TenPullItem, ...]
+
+
+def resolve_ten_pull(service: GachaService, record: TenPullRecord) -> TenPullResult:
+    characters = service.catalog.lookup_characters(slot.character_id for slot in record.slots)
+    return TenPullResult(record, tuple(TenPullItem(slot, characters.get(slot.character_id)) for slot in record.slots))

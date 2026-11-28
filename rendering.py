@@ -3,6 +3,7 @@
 import asyncio
 import time
 import uuid
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 
@@ -10,6 +11,8 @@ from PIL import Image, ImageChops, ImageColor
 from jinja2 import Environment
 from playwright.async_api import async_playwright
 from astrbot.api import logger
+
+from .rendering_jobs import BlockingWorker
 
 
 def _encode_static_image(
@@ -97,8 +100,10 @@ class CalendarRenderer:
         self._playwright = None
         self._browser = None
         self._closed = False
-        self._template_source = None
-        self._template = None
+        self._active = None
+        self._worker = BlockingWorker()
+        self._compile = lru_cache(maxsize=8)(Environment(autoescape=True).from_string)
+        self._next_cleanup = 0.0
 
     async def _start(self):
         if self._browser and self._browser.is_connected():
@@ -125,94 +130,123 @@ class CalendarRenderer:
 
     def _prepare(self, template, data):
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        # 只清理本渲染器一天前的临时图，给消息上传留出时间。
-        cutoff = time.time() - 86400
-        for pattern in ('calendar-*.png', 'gacha-result-*', 'gacha-card-*'):
-            for path in self.output_dir.glob(pattern):
-                try:
-                    if path.stat().st_mtime < cutoff:
-                        path.unlink()
-                except OSError:
-                    pass
-        if template != self._template_source:
-            self._template = Environment(autoescape=True).from_string(template)
-            self._template_source = template
-        return self._template.render(**data)
+        now = time.time()
+        if now >= self._next_cleanup:
+            self._next_cleanup = now + 60
+            self._cleanup(now - 86400)
+        return self._compile(template).render(**data)
+
+    def _cleanup(self, cutoff):
+        # 已返回给 AstrBot 的文件留出一天的消息上传时间。
+        for path in self.output_dir.iterdir():
+            if not path.name.startswith(("calendar-", "gacha-result-", "gacha-card-")):
+                continue
+            if path.suffix not in {".png", ".webp", ".jpg"}:
+                continue
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+            except OSError:
+                continue
+
+    async def _run_blocking(self, function, /, *args, **kwargs):
+        task = self._worker.start(function, *args, **kwargs)
+        if task is None:
+            raise RuntimeError("静态渲染工作槽不可用")
+        return await asyncio.shield(task)
 
     async def render(self, template, data, options):
-        # 串行限制浏览器内存；每次新建隔离上下文，不能串用用户页面。
+        # 限制 Chromium 并发，每次创建独立离线页面。
         async with self._lock:
             if self._closed:
                 raise RuntimeError('月历渲染器已关闭')
-            html = await asyncio.to_thread(self._prepare, template, data)
-            output_format = str(options.get('output_format', 'png')).lower()
-            prefix = str(options.get('prefix', 'calendar'))
-            ext = 'jpg' if output_format in {'jpg', 'jpeg'} else ('webp' if output_format == 'webp' else 'png')
-            path = self.output_dir / f'{prefix}-{uuid.uuid4().hex}.{ext}'
-            context = None
-            started = time.monotonic()
-            stage = '启动浏览器'
+            task = self._active = asyncio.create_task(self._render(template, data, options))
             try:
-                await self._start()
-                stage = '创建页面'
-                context = await self._browser.new_context(
-                    viewport={'width': 720, 'height': 1}, device_scale_factor=1,
-                    service_workers='block', offline=True,
-                )
-                # 模板资源全部内嵌，禁止意外外链请求。
-                await context.route('**/*', lambda route: route.abort())
-                page = await context.new_page()
-                page.set_default_timeout(15000)
-                stage = '加载模板和资源'
-                await page.set_content(html, wait_until='load')
-                await page.evaluate('document.fonts.ready')
-                await page.evaluate('''async () => {
-                    await Promise.all([...document.images].map(img => img.decode()));
-                }''')
-                compact_png = options.get('compact_png', False)
-                use_lossy = output_format in {'webp', 'jpg', 'jpeg'}
-                colors = []
-                if compact_png and not use_lossy:
-                    colors = await page.evaluate("""() =>
-                        [...document.querySelectorAll('body, .status, .legend .swatch')].flatMap(element => {
-                            const style = getComputedStyle(element);
-                            return [style.color, style.backgroundColor];
-                        })
-                    """)
-                stage = '截图'
-                png = await page.screenshot(
-                    path=None if (compact_png or use_lossy) else str(path), type='png', full_page=True, animations='disabled',
-                )
-                await context.close()
-                context = None
-                if use_lossy:
-                    stage = '编码静态结果图'
-                    encoded = await asyncio.to_thread(
-                        _encode_static_image,
-                        png,
-                        output_format=output_format,
-                        target_bytes=int(options.get('target_bytes', 150_000)),
-                        soft_cap_bytes=int(options.get('soft_cap_bytes', 250_000)),
-                    )
-                    path.write_bytes(encoded)
-                elif compact_png:
-                    stage = '压缩月历图片'
-                    png = await asyncio.to_thread(_compact_calendar_png, png, colors)
-                    path.write_bytes(png)
-                logger.info('[打卡月历] 本地渲染成功，耗时 %.2f 秒', time.monotonic() - started)
-                return str(path)
-            except BaseException as exc:
-                logger.warning('[打卡月历] 本地渲染在%s失败：%s，耗时 %.2f 秒',
-                               stage, type(exc).__name__, time.monotonic() - started)
-                path.unlink(missing_ok=True)
-                # 崩溃或取消后丢弃浏览器，下次只重试渲染，绝不重新写入记录。
-                await self._stop()
-                raise
+                return await task
             finally:
-                if context and self._browser:
-                    await context.close()
+                self._active = None
+
+    async def _render(self, template, data, options):
+        # 上一请求超时后，其线程可能仍在整理模板或编码图片。
+        await self._worker.drain()
+        html = await self._run_blocking(self._prepare, template, data)
+        output_format = str(options.get('output_format', 'png')).lower()
+        prefix = str(options.get('prefix', 'calendar'))
+        ext = 'jpg' if output_format in {'jpg', 'jpeg'} else ('webp' if output_format == 'webp' else 'png')
+        path = self.output_dir / f'{prefix}-{uuid.uuid4().hex}.{ext}'
+        context = None
+        started = time.monotonic()
+        stage = '启动浏览器'
+        try:
+            await self._start()
+            stage = '创建页面'
+            context = await self._browser.new_context(
+                viewport={'width': 720, 'height': 1}, device_scale_factor=1,
+                service_workers='block', offline=True,
+            )
+            # 模板资源全部内嵌，禁止意外外链请求。
+            await context.route('**/*', lambda route: route.abort())
+            page = await context.new_page()
+            page.set_default_timeout(15000)
+            stage = '加载模板和资源'
+            await page.set_content(html, wait_until='load')
+            await page.evaluate('document.fonts.ready')
+            await page.evaluate('''async () => {
+                await Promise.all([...document.images].map(img => img.decode()));
+            }''')
+            compact_png = options.get('compact_png', False)
+            use_lossy = output_format in {'webp', 'jpg', 'jpeg'}
+            colors = []
+            if compact_png and not use_lossy:
+                colors = await page.evaluate("""() =>
+                    [...document.querySelectorAll('body, .status, .legend .swatch')].flatMap(element => {
+                        const style = getComputedStyle(element);
+                        return [style.color, style.backgroundColor];
+                    })
+                """)
+            stage = '截图'
+            png = await page.screenshot(
+                type='png', full_page=True, animations='disabled',
+            )
+            await context.close()
+            context = None
+            if use_lossy:
+                stage = '编码静态结果图'
+                png = await self._run_blocking(
+                    _encode_static_image,
+                    png,
+                    output_format=output_format,
+                    target_bytes=int(options.get('target_bytes', 150_000)),
+                    soft_cap_bytes=int(options.get('soft_cap_bytes', 250_000)),
+                )
+            elif compact_png:
+                stage = '压缩月历图片'
+                png = await self._run_blocking(_compact_calendar_png, png, colors)
+            path.write_bytes(png)
+            logger.info('[打卡月历] 本地渲染成功，耗时 %.2f 秒', time.monotonic() - started)
+            return str(path)
+        except BaseException as exc:
+            logger.warning('[打卡月历] 本地渲染在%s失败：%s，耗时 %.2f 秒',
+                           stage, type(exc).__name__, time.monotonic() - started)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning('[打卡月历] 临时图清理失败')
+            # 下一次请求重建浏览器。本次失败只影响展示。
+            await self._stop()
+            raise
+        finally:
+            if context and self._browser:
+                await context.close()
 
     async def close(self):
+        self._closed = True
+        active = self._active
+        if active is not None and not active.cancelling():
+            active.cancel()
         async with self._lock:
-            self._closed = True
-            await self._stop()
+            try:
+                await self._worker.close()
+            finally:
+                self._compile.cache_clear()
+                await self._stop()
