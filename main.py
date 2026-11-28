@@ -20,7 +20,7 @@ from .presentation import clean_name, font_faces, parse_month, payload, text_sum
 from .history import history_payload, history_text, parse_history_args
 from .rendering import CalendarRenderer
 from .roulette import ROULETTE_MIN_VIEW_SECONDS, RouletteRenderer
-from .store import CalendarStore, DEFAULT_COOLDOWN_MINUTES, DEFAULT_BLAST_COOLDOWN_MINUTES, DEFAULT_BLAST_MAX_PERCENT
+from .store import DEFAULT_COOLDOWN_MINUTES, DEFAULT_BLAST_COOLDOWN_MINUTES, DEFAULT_BLAST_MAX_PERCENT
 from .ranking import ranking_payload, ranking_text, resolve_names
 from .gacha.assets import PortraitAssetResolver
 from .gacha.catalog import CatalogManager, PoolUnavailableError
@@ -35,8 +35,8 @@ from .gacha.commands import (
 )
 from .gacha.views import build_pokedex_payload, build_shop_payload, build_stats_payload
 from .gacha.presentation import GachaGifRenderer, orchestrate_ten_pull_presentation
-from .gacha.repository import GachaRepository, InsufficientTicketsError
-from .gacha.rewards import apply_checkin_event
+from .gacha.repository import InsufficientTicketsError
+from .runtime import open_stores
 from .gacha.service import GachaService
 
 ROULETTE_RENDER_TIMEOUT = 8
@@ -73,14 +73,12 @@ class CheckinCalendarPlugin(Star):
         self.timezone_name = str(config.get("timezone", "Asia/Shanghai"))
         self.timezone = ZoneInfo(self.timezone_name)
         data_dir = StarTools.get_data_dir("astrbot_plugin_checkin_calendar")
-        self.store = CalendarStore(
+        self.store, self.gacha_repo = open_stores(
             data_dir / "calendar.sqlite3",
             cooldown_minutes=config.get("cooldown", DEFAULT_COOLDOWN_MINUTES),
             blast_cooldown_minutes=config.get("blast_cooldown_minutes", DEFAULT_BLAST_COOLDOWN_MINUTES),
             blast_max_percent=config.get("blast_max_percent", DEFAULT_BLAST_MAX_PERCENT),
-            on_entry_event=apply_checkin_event,
         )
-        self.gacha_repo = GachaRepository(self.store.path)
         self.gacha_catalog = CatalogManager(
             Path(__file__).parent / "assets/gacha/jp_pool_snapshot.json",
             runtime_dir=data_dir / "gacha_catalog",
