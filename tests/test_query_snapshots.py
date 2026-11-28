@@ -10,7 +10,7 @@ from astrbot_plugin_checkin_calendar.database import connect
 from astrbot_plugin_checkin_calendar.gacha.repository import GachaRepository
 from astrbot_plugin_checkin_calendar.runtime import open_stores
 from test_database import NOW
-from test_gacha_phase7_integration import _extract_text, _make_plugin, _run_cmd
+from test_plugin_integration import _extract_text, _make_plugin, _run_cmd
 
 ACTOR = '["qq-prod", "10000", "123456"]'
 

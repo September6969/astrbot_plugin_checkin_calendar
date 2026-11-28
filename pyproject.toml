@@ -2,3 +2,9 @@
 testpaths = ["tests"]
 pythonpath = [".."]
 asyncio_mode = "auto"
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E9", "F821", "F822", "F823"]

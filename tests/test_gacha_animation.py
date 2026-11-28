@@ -1,4 +1,4 @@
-"""Phase 6 Part A+B 单一 GIF 合成及消息发送/等待/撤回/降级编排测试。"""
+"""Part A+B 单一 GIF 合成及消息发送/等待/撤回/降级编排测试。"""
 
 from __future__ import annotations
 

@@ -10,7 +10,7 @@ import pytest
 from astrbot_plugin_checkin_calendar.adapters.recruitment_delivery import orchestrate_ten_pull_presentation
 from astrbot_plugin_checkin_calendar.gacha.assets import PortraitAssetResolver
 from astrbot_plugin_checkin_calendar.rendering_jobs import AnimationRuntime
-from test_gacha_phase6 import ACTOR, TZ, _make_onebot_event, _prepare_ten_pull_record
+from test_gacha_animation import ACTOR, TZ, _make_onebot_event, _prepare_ten_pull_record
 
 
 @pytest.mark.asyncio

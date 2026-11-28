@@ -1,4 +1,4 @@
-"""Phase 3 收藏突破、Core+7、溢出标签、完美铸模与黄金里程兑换测试。"""
+"""收藏突破、Core+7、溢出标签、完美铸模与黄金里程兑换测试。"""
 
 from __future__ import annotations
 

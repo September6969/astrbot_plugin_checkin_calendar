@@ -1,4 +1,4 @@
-"""Phase 5 十连 2×5 静态结算图载荷、自适应 WebP/JPEG 压缩与渲染测试。"""
+"""十连 2×5 静态结算图载荷、自适应 WebP/JPEG 压缩与渲染测试。"""
 
 from __future__ import annotations
 

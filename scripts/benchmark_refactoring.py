@@ -18,6 +18,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 from threading import Barrier, Event, Thread
@@ -191,7 +192,9 @@ async def rendering_runs(repo, temp, runs, process):
 
     template = (repo / "templates/calendar.html").read_text(encoding="utf-8")
     data = payload(MonthSnapshot("2026-11", {18: 3, 20: 1, 26: 4}, 8, 4), "合成基准", NOW.date(), "UTC")
+    data["theme_class"] = "theme-dark"
     init, cold, warm, bytes_png, after_close = [], [], [], [], []
+    png_sha256 = ""
     for index in range(5):
         with patch.object(StarTools, "get_data_dir", return_value=temp / f"app-{index}"):
             started = perf_counter()
@@ -204,11 +207,13 @@ async def rendering_runs(repo, temp, runs, process):
                 duration = perf_counter() - started
                 (warm if sample else cold).append(duration)
                 bytes_png.append(Path(image).stat().st_size)
+                if not png_sha256:
+                    png_sha256 = sha256(Path(image).read_bytes()).hexdigest()
         finally:
             await plugin.terminate()
         after_close.append(len(process.children(recursive=True)))
 
-    gif_bytes, roulette_bytes = [], []
+    gif_bytes, roulette_bytes, gif_hashes, roulette_hashes = [], [], [], []
     gif = GachaGifRenderer(repo / "assets/gacha")
     def recruit(index):
         rarities = RARITIES[index % 10:] + RARITIES[:index % 10]
@@ -216,12 +221,15 @@ async def rendering_runs(repo, temp, runs, process):
             rarities = ("SSR",) * (index // 10) + rarities[index // 10:]
         image, _ = gif.render_bytes(rarities)
         gif_bytes.append(len(image))
+        gif_hashes.append(sha256(image).hexdigest())
 
     wheel = RouletteRenderer(temp / "roulette")
 
     def roulette(index):
         path = wheel.render(27.5, False, animation_key=f"bench-{index}")
-        roulette_bytes.append(Path(path).stat().st_size)
+        data = Path(path).read_bytes()
+        roulette_bytes.append(len(data))
+        roulette_hashes.append(sha256(data).hexdigest())
 
     gif_runs = min(runs, 10)
     return {
@@ -229,11 +237,14 @@ async def rendering_runs(repo, temp, runs, process):
         "chromium_cold": summary(cold),
         "chromium_warm": summary(warm),
         "chromium_png_bytes": bytes_png[0],
+        "chromium_png_sha256": png_sha256,
         "child_processes_after_each_reload": after_close,
         "recruitment_gif": measure(recruit, gif_runs, warmup=0),
         "recruitment_gif_bytes": [min(gif_bytes), max(gif_bytes)],
+        "recruitment_gif_sha256": gif_hashes,
         "roulette_gif": measure(roulette, gif_runs, warmup=0),
         "roulette_gif_bytes": [min(roulette_bytes), max(roulette_bytes)],
+        "roulette_gif_sha256": roulette_hashes,
     }
 
 
