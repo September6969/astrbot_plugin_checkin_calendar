@@ -22,3 +22,8 @@
 - AstrBot 入口、命令适配和共享配置已拆分。图鉴、统计及商店复用查询模型，抽卡历史每页固定至多两条查询，月历状态使用同一读快照。Python 3.12 全量 240 项通过。下一阶段处理动画、OneBot 投递和 Chromium 生命周期。
 
 - 动画共享编码槽、OneBot 路由与撤回、结算图文字回退、Chromium 关闭和后台线程排空已实现。Python 3.12 全量 245 项通过。下一阶段处理安装包、CI、性能对照与交付验收。
+
+- 安装包已经收窄到运行文件，143 个文件通过解包与 AstrBot SDK 启动检查。Ruff、四项架构约束和重新命名后的完整回归通过。代码 CI 为 [46198588877](https://github.com/September6969/astrbot_plugin_checkin_calendar/actions/runs/46198588877)。
+- 已完成 [首次单核 Linux 对照](https://github.com/September6969/astrbot_plugin_checkin_calendar/actions/runs/46198585309) 和 10 张正式模板像素、两类各 10 段 GIF 的字节比对。针对首轮并发 P95 波动已安排 [同提交复测](https://github.com/September6969/astrbot_plugin_checkin_calendar/actions/runs/46199074091)。
+
+- [倒序复核](https://github.com/September6969/astrbot_plugin_checkin_calendar/actions/runs/46199597580) 完成。已将前后对照、并发及动画尾延迟、安装包和生产验证范围写入 `REPORT.md`。

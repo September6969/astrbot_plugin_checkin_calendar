@@ -13,6 +13,21 @@
 | SQLite 生命周期与招募写入 | `database.py`、`gacha/schema.py`、`gacha/repository.py`、`gacha/state.py`、`gacha/rewards.py` |
 | 图片、动图与平台投递 | `rendering.py`、`rendering_jobs.py`、`roulette.py`、`gacha/presentation.py`、`adapters/onebot.py` |
 
+```mermaid
+flowchart TD
+    A["AstrBot 入口"] --> B["签到命令适配"]
+    A --> C["招募命令适配"]
+    B --> D["签到存储与纯风险计算"]
+    C --> E["招募服务与统一查询"]
+    E --> F["招募仓储与连接内读写"]
+    D --> G["同一 SQLite 文件"]
+    F --> G
+    B --> H["本地 Chromium 与动画任务"]
+    C --> H
+    B --> I["OneBot 平台投递"]
+    C --> I
+```
+
 ## SQLite 事务
 
 插件启动在一个写事务内先创建并回填签到历史，再初始化招募。保留 `history_migrations` 和 `gacha_migrations` 版本行。既有 `gacha_meta.cutoff_entry_id` 固定使用首次招募上线的值。升级失败时保留迁移前数据，后续可以重新初始化。
@@ -31,4 +46,4 @@ Chromium 按需启动且串行复用，每次截图用新离线上下文。静�
 
 修改命令和存储时用实际 AstrBot SDK 入口测试，并补充相应的旧库、并发或故障场景。表现层变更可运行 `preview.py`、`preview_history.py`、`preview_ranking.py`、`preview_redesign.py` 和 `preview_animation.py` 核对正式模板与素材。所有这些脚本使用合成数据。
 
-CI 对 Python 3.12 和 3.13 运行静态检查、测试、编译和解包加载。3.12 另生成 Chromium 与 GIF 预览。需要单核性能对照时，手动运行 CI 并提供完整 `baseline_sha`。可选的视觉兼容检查适用于预计维持像素的重构，在同一 runner 比对两套代码的合成素材。基准说明见 [BASELINE.md](refactoring/BASELINE.md)。
+CI 对 Python 3.12 和 3.13 运行静态检查、测试、编译和解包加载。3.12 另生成 Chromium 与 GIF 预览。需要单核性能对照时，手动运行 CI 并提供完整 `baseline_sha`。必要时用 `candidate_first` 反转先后顺序。可选的视觉兼容检查适用于预计维持像素的重构，在同一 runner 比对两套代码的合成素材。基准说明见 [BASELINE.md](refactoring/BASELINE.md)。

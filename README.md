@@ -150,6 +150,13 @@ python scripts/preview.py --output E:/DevCache/checkin-calendar-review/previews
 
 ## NIKKE 招募与集卡小游戏
 
+| 配置键 | 默认值 | 含义 |
+| --- | --- | --- |
+| `gacha_gif_enabled` | `true` | 普通十连展示 GIF，快速模式跳过。GIF 槽忙时直接发送结算结果。 |
+| `gacha_gif_buffer_seconds` | `1.0` | 动画播放后的额外等待，配置范围为 0～5 秒。 |
+| `gacha_result_format` | `webp` | 十连静态结算格式，可设为 `webp` 或 `jpeg`。 |
+
+
 - **打卡联动**：每 2 次有效 `🦌` 打卡发放 1 次十连资格；上线前历史打卡不补发（通过 `gacha_meta.cutoff_entry_id` 边界控制）。撤销今日记录会通过 `gacha_reward_ledger` 回收未消费资格或记入待抵扣债务，防止反复套取。
 - **动态仓检（`nikke-balance-v1`）**：逐抽实时计算 `deficit = N - 25*S`，分母 `12500` 下 SSR 分子 `clamp(500 + 2*deficit, 325, 1000)`（对应 2.6%～8.0%，长期基准 4.0%），非 SSR 按 `43:53` 条件分配 SR/R。仅正常十连参与统计，完美铸模与金票兑换不改变 `N`/`S`。
 - **资源与溢出**：R 溢出返还 `150`、SR 溢出返还 `200`、SSR 满 `CORE+7`（第 12 张起）溢出返还 `6000` 躯体标签；`6000` 标签可开启完美铸模（全满池时自动保护拒绝），`200` 金票可兑换当期快照有效 UP。

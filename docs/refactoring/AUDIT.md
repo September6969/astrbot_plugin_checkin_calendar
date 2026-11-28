@@ -15,6 +15,21 @@
 
 入口分发路径为 `AstrBot → main → CalendarStore / GachaService → SQLite`。图文数据经 `presentation.py`、`history.py`、`ranking.py`、`gacha/views.py` 和 `gacha/presentation.py` 进入 Chromium 或 OneBot。静态导入检查在基线 Python 运行模块间未发现循环。具体逆向依赖是表现模块访问招募服务、私有命令工具及仓储，以及排行视图执行昵称网络查询和写缓存。
 
+```mermaid
+flowchart TD
+    A["AstrBot"] --> B["main.py"]
+    B --> C["签到存储与风险"]
+    B --> D["招募服务与仓储"]
+    B --> E["签到与招募演出"]
+    B --> F["图鉴、统计和商店的图片路径"]
+    B --> G["图鉴、统计和商店的文字路径"]
+    C --> H["calendar.sqlite3"]
+    D --> H
+    F --> D
+    G --> D
+    E --> I["Chromium 与 OneBot"]
+```
+
 ## SQLite 读写关系
 
 | 请求 | 写事务 | 读来源 |
