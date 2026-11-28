@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import secrets
 import sqlite3
 from contextlib import closing
@@ -12,6 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from .database import connect, transaction
+from .risk import DEFAULT_BLAST_MAX_PERCENT, DRAW_RESOLUTION, blast_probability, historical_risk
 
 
 @dataclass(frozen=True)
@@ -39,13 +39,8 @@ class RankingSnapshot:
     entries: list[RankEntry]
 
 
-SHORT_HALF_LIFE_HOURS = 6.0
-LONG_HALF_LIFE_HOURS = 36.0
-RISK_SCALE = 4.0
-DRAW_RESOLUTION = 1_000_000
 DEFAULT_COOLDOWN_MINUTES = 120
 DEFAULT_BLAST_COOLDOWN_MINUTES = 720
-DEFAULT_BLAST_MAX_PERCENT = 80
 MAX_COOLDOWN_MINUTES = 10_080
 HISTORY_PAGE_SIZE = 10
 
@@ -58,12 +53,6 @@ def bounded_int(value: object, default: int, minimum: int, maximum: int) -> int:
         return min(maximum, max(minimum, int(value)))
     except ValueError:
         return default
-
-
-def blast_probability(short_load: float, long_load: float, max_percent: float = DEFAULT_BLAST_MAX_PERCENT) -> float:
-    """双时间尺度负荷经 Weibull 累积风险映射，使用 expm1 保留低风险精度。"""
-    load = 0.75 * short_load + 0.25 * long_load
-    return max_percent * -math.expm1(-(load / RISK_SCALE) ** 2)
 
 
 @dataclass(frozen=True)
@@ -343,22 +332,11 @@ class CalendarStore:
             raise sqlite3.DataError("历史时间无效或缺少时区") from None
 
     def _risk(self, con, actor, now):
+        rows = con.execute("SELECT created_at FROM entries WHERE actor=?", (actor,))
+        today, recent, probability = historical_risk(
+            (self._timestamp(stamp) for (stamp,) in rows), now, self.blast_max_percent,
+        )
         utc_now = now.astimezone(timezone.utc)
-        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
-        recent_start = utc_now - timedelta(hours=72)
-        # 全部成功记录按绝对时间衰减，不按午夜或72小时硬截断；撤销不消除负荷。
-        short_terms, long_terms = [], []
-        today = recent = 0
-        for (created_at,) in con.execute("SELECT created_at FROM entries WHERE actor=?", (actor,)):
-            when = self._timestamp(created_at)
-            if when > utc_now:
-                continue
-            age_hours = (utc_now - when).total_seconds() / 3600
-            short_terms.append(2.0 ** (-age_hours / SHORT_HALF_LIFE_HOURS))
-            long_terms.append(2.0 ** (-age_hours / LONG_HALF_LIFE_HOURS))
-            today += when >= day_start
-            recent += when > recent_start
-        probability = blast_probability(math.fsum(short_terms), math.fsum(long_terms), self.blast_max_percent)
         deadline = None
         blast_cooling = False
         blast = con.execute("SELECT available_at FROM blast_cooldowns WHERE actor=?", (actor,)).fetchone()

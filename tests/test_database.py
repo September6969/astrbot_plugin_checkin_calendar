@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 
@@ -129,3 +130,41 @@ def test_concurrent_undo_and_ten_pull_only_allow_serial_outcomes(tmp_path):
         ).fetchone() == (1,)
         assert con.execute("SELECT COUNT(*) FROM gacha_acquisitions").fetchone() == (expected * 10,)
         assert con.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_concurrent_mold_and_exchange_keep_resource_and_inventory_consistent(tmp_path):
+    path = tmp_path / "calendar.sqlite3"
+    _, repo = open_stores(path)
+    snapshot = CatalogManager(SNAPSHOT).get_mold_snapshot(NOW)
+    character_id = snapshot.mold_pool[0]
+    with closing(connect(path)) as con, con:
+        con.execute(
+            "INSERT INTO gacha_wallet(actor, body_labels, golden_mileage, updated_at) VALUES (?, 6000, 200, ?)",
+            (ACTOR, NOW.isoformat()),
+        )
+
+    started = Barrier(4)
+
+    def mold():
+        started.wait()
+        return repo.execute_mold(actor=ACTOR, idempotency_key="mold", snapshot=snapshot,
+                                 now=NOW, rng=SimpleNamespace(randbelow=lambda _: 0))
+
+    def exchange():
+        started.wait()
+        return repo.execute_golden_mileage(actor=ACTOR, idempotency_key="exchange",
+                                           character_id=character_id, now=NOW)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(operation) for operation in (mold, mold, exchange, exchange)]
+        results = [future.result() for future in futures]
+
+    applied = [result for result in results if not result.replay]
+    assert sorted(result.source for result in applied) == ["golden_mileage", "mold"]
+    assert sorted((result.before_count, result.after_count) for result in applied) == [(0, 1), (1, 2)]
+    assert repo.get_inventory(ACTOR)[character_id].total_obtained == 2
+    wallet = repo.get_wallet(ACTOR)
+    assert (wallet.body_labels, wallet.golden_mileage) == (0, 0)
+    stats = repo.get_pull_stats(ACTOR)
+    assert (stats.mold_count, stats.mileage_exchange_count, stats.total_pulls) == (1, 1, 0)
+    assert repo.list_character_acquisitions(ACTOR, character_id)[0] == 2
