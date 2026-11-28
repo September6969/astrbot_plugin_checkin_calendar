@@ -10,6 +10,10 @@ on:
         description: "可选的性能对照基准提交（完整 Git SHA）"
         type: string
         required: false
+      candidate_first:
+        description: "先测候选版，以复核执行顺序对尾延迟的影响"
+        type: boolean
+        default: false
       verify_visual_compatibility:
         description: "同时比对基准提交的正式模板像素与动画字节"
         type: boolean
@@ -73,14 +77,23 @@ jobs:
         env:
           BASELINE_SHA: ${{ inputs.baseline_sha }}
           VERIFY_VISUALS: ${{ inputs.verify_visual_compatibility }}
+          CANDIDATE_FIRST: ${{ inputs.candidate_first }}
         run: |
           [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
           git fetch --no-tags --depth=1 origin "$BASELINE_SHA"
           baseline="$RUNNER_TEMP/calendar-baseline/astrbot_plugin_checkin_calendar"
           git worktree add --detach "$baseline" FETCH_HEAD
           trap 'git worktree remove "$baseline"' EXIT
-          python scripts/benchmark_refactoring.py --repo "$baseline" --one-cpu --output previews/performance/baseline.json
-          python scripts/benchmark_refactoring.py --one-cpu --output previews/performance/candidate.json
+          benchmark() {
+            python scripts/benchmark_refactoring.py --repo "$1" --one-cpu --output "previews/performance/$2.json"
+          }
+          if [[ "$CANDIDATE_FIRST" == "true" ]]; then
+            benchmark "$PWD" candidate
+            benchmark "$baseline" baseline
+          else
+            benchmark "$baseline" baseline
+            benchmark "$PWD" candidate
+          fi
           if [[ "$VERIFY_VISUALS" == "true" ]]; then
             python scripts/preview_redesign.py --repo "$baseline" --output "$RUNNER_TEMP/calendar-original-previews"
             python scripts/check_refactor_visuals.py \

@@ -55,6 +55,7 @@ def summary(samples):
     ordered = sorted(samples)
     return {
         "n": len(ordered),
+        "samples_ms": [round(sample * 1000, 3) for sample in samples],
         "median_ms": round(statistics.median(ordered) * 1000, 3),
         "p95_ms": round(ordered[math.ceil(0.95 * len(ordered)) - 1] * 1000, 3),
     }
