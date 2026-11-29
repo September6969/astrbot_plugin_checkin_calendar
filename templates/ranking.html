@@ -1,7 +1,9 @@
 {% autoescape true %}<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
 {% for font in fonts %}@font-face{font-family:CalendarSans;src:url('{{font.data}}') format('woff2');font-display:block;unicode-range:{{font.unicode_range}}}{% endfor %}
 {{ base_css|safe }}
-.row{display:grid;grid-template-columns:44px minmax(0,150px) minmax(0,1fr) 100px 54px;gap:12px;align-items:center;min-height:62px;padding:8px 14px;margin-bottom:8px}
+.entries{display:grid;grid-template-columns:59px minmax(0,150px) minmax(0,1fr) minmax(100px,max-content) 69px;column-gap:12px}
+.row{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center;min-height:62px;padding:8px 14px;margin-bottom:8px}
+.entries > .row:last-child{margin-bottom:0}
 .row.top{background:var(--top-bg);border-color:var(--top-b)}
 .rank{font-size:24px;font-weight:800;text-align:center;color:var(--muted)}
 .top .rank{color:var(--gold)}
@@ -12,7 +14,7 @@
 .days{font-size:15px;color:var(--muted);text-align:right;white-space:nowrap}
 </style></head><body class="{{ theme_class|default('theme-dark') }}"><div class="wrap">
 <header class="hd"><div><div class="en">MONTHLY RANKING</div><h1>{{title}}</h1></div><div class="sub">总次数 {{total}} 次<br>参与人数 {{participants}} 人</div></header>
-{% for row in rows %}<div class="panel row{% if row.rank <= 3 %} top{% endif %}" style="--accent:{{row.color}}"><div class="rank">{% if row.rank == 1 %}🥇{% elif row.rank == 2 %}🥈{% elif row.rank == 3 %}🥉{% else %}{{row.rank}}{% endif %}</div><div class="name">{{row.name}}</div><div class="track"><i style="width:{{row.pct}}%"></i></div><div class="count">{{row.total}} 次</div><div class="days">{{row.days}} 天</div></div>{% else %}<div class="panel empty">本月暂无记录</div>{% endfor %}
+{% if rows %}<div class="entries">{% for row in rows %}<div class="panel row{% if row.rank <= 3 %} top{% endif %}" style="--accent:{{row.color}}"><div class="rank">{% if row.rank == 1 %}🥇{% elif row.rank == 2 %}🥈{% elif row.rank == 3 %}🥉{% else %}{{row.rank}}{% endif %}</div><div class="name">{{row.name}}</div><div class="track"><i style="width:{{row.pct}}%"></i></div><div class="count">{{row.total}} 次</div><div class="days">{{row.days}} 天</div></div>{% endfor %}</div>{% else %}<div class="panel empty">本月暂无记录</div>{% endif %}
 <div class="ft">机器人全部用户 · 仅展示前十名<br>按次数、活跃天数排序{% if unknown_names %}<br>匿名昵称暂未获取{% endif %}</div>
 </div></body></html>
 {% endautoescape %}

@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -98,15 +99,14 @@ async def test_roulette_send_pause_recall_before_blast_result(plugin, tmp_path, 
         def now(cls, tz=None):
             return NOW
 
-    monkeypatch.setattr("astrbot_plugin_checkin_calendar.main.datetime", Clock)
-    plugin.roulette_renderer = RouletteRenderer(tmp_path)
-    plugin.roulette_enabled = True
-    plugin.roulette_delay_seconds = 2.5
+    monkeypatch.setattr("astrbot_plugin_checkin_calendar.runtime.datetime", Clock)
+    plugin.runtime.roulette_renderer = RouletteRenderer(tmp_path)
+    plugin.runtime.settings = replace(plugin.runtime.settings, roulette_delay_seconds=2.5)
 
     actor = json.dumps(["qq-1", "bot1", "987654"], ensure_ascii=False)
     monkeypatch.setattr("astrbot_plugin_checkin_calendar.store.secrets.randbelow", lambda n: 999999)
-    plugin.store.change(actor, "old1", "add", NOW - timedelta(hours=4))
-    plugin.store.change(actor, "old2", "add", NOW - timedelta(hours=2))
+    plugin.runtime.store.change(actor, "old1", "add", NOW - timedelta(hours=4))
+    plugin.runtime.store.change(actor, "old2", "add", NOW - timedelta(hours=2))
     monkeypatch.setattr("astrbot_plugin_checkin_calendar.store.secrets.randbelow", Mock(return_value=0))
 
     order = []
@@ -121,7 +121,7 @@ async def test_roulette_send_pause_recall_before_blast_result(plugin, tmp_path, 
     async def fake_sleep(sec):
         order.append(("sleep", sec))
 
-    monkeypatch.setattr("astrbot_plugin_checkin_calendar.main.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("astrbot_plugin_checkin_calendar.adapters.checkin.asyncio.sleep", fake_sleep)
     bot = SimpleNamespace(send_group_msg=fake_send_group_msg, delete_msg=fake_delete_msg)
 
     res = (await replies(plugin, _bot_event("blast-1", bot=bot)))[0]
@@ -146,19 +146,18 @@ async def test_roulette_recall_failure_still_returns_calendar_result(plugin, tmp
         def now(cls, tz=None):
             return NOW
 
-    monkeypatch.setattr("astrbot_plugin_checkin_calendar.main.datetime", Clock)
-    plugin.roulette_renderer = RouletteRenderer(tmp_path)
-    plugin.roulette_enabled = True
-    plugin.roulette_delay_seconds = 1.0
+    monkeypatch.setattr("astrbot_plugin_checkin_calendar.runtime.datetime", Clock)
+    plugin.runtime.roulette_renderer = RouletteRenderer(tmp_path)
+    plugin.runtime.settings = replace(plugin.runtime.settings, roulette_delay_seconds=1.0)
 
     actor = json.dumps(["qq-1", "bot1", "987654"], ensure_ascii=False)
     monkeypatch.setattr("astrbot_plugin_checkin_calendar.store.secrets.randbelow", lambda n: 999999)
-    plugin.store.change(actor, "old1", "add", NOW - timedelta(hours=4))
+    plugin.runtime.store.change(actor, "old1", "add", NOW - timedelta(hours=4))
 
     async def fake_sleep(_):
         pass
 
-    monkeypatch.setattr("astrbot_plugin_checkin_calendar.main.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("astrbot_plugin_checkin_calendar.adapters.checkin.asyncio.sleep", fake_sleep)
     bot = SimpleNamespace(
         send_private_msg=AsyncMock(return_value={"message_id": 777}),
         delete_msg=AsyncMock(side_effect=RuntimeError("撤回权限不足")),
@@ -183,18 +182,19 @@ async def test_roulette_failure_still_persists_history(plugin, tmp_path, monkeyp
         def now(cls, tz=None):
             return NOW
 
-    monkeypatch.setattr("astrbot_plugin_checkin_calendar.main.datetime", Clock)
-    monkeypatch.setattr("astrbot_plugin_checkin_calendar.main.ROULETTE_SEND_TIMEOUT", 0.01)
+    monkeypatch.setattr("astrbot_plugin_checkin_calendar.runtime.datetime", Clock)
+    monkeypatch.setattr("astrbot_plugin_checkin_calendar.adapters.checkin.ROULETTE_SEND_TIMEOUT", 0.01)
     gif = tmp_path / "sample.gif"
     gif.write_bytes(b"GIF89a")
     render = Mock(return_value=str(gif))
     if failure == "render":
         render.side_effect = TimeoutError
-    plugin.roulette_renderer = SimpleNamespace(render=render)
-    busy = None
+    plugin.runtime.roulette_renderer = SimpleNamespace(render=render)
+    release = None
     if failure == "busy":
-        busy = asyncio.get_running_loop().create_future()
-        plugin._roulette_task = busy
+        from threading import Event
+        release = Event()
+        assert plugin.runtime.animations.start_gif(release.wait, 2) is not None
 
     async def delayed_send(**kwargs):
         await asyncio.sleep(60)
@@ -203,11 +203,12 @@ async def test_roulette_failure_still_persists_history(plugin, tmp_path, monkeyp
     try:
         reply = (await replies(plugin, _bot_event(msg_id="failure", bot=bot)))[0]
     finally:
-        if busy is not None:
-            busy.cancel()
+        if release is not None:
+            release.set()
+            await plugin.runtime.animations.close()
     assert [type(x) for x in reply.chain] == [At, Plain, MsgImage]
     actor = json.dumps(["qq-1", "bot1", "987654"])
-    records = plugin.store.history(actor, None, False, 1).records
+    records = plugin.runtime.store.history(actor, None, False, 1).records
     assert len(records) == 1
     assert records[0].risk_percent == 0
     assert datetime.fromisoformat(records[0].created_at) == NOW.astimezone(timezone.utc)

@@ -1,31 +1,23 @@
-"""十连招募静态结算图、Part A+B 单一 GIF 合成与消息发送/撤回编排。"""
+"""十连招募静态结算图和 Part A+B 单一 GIF 合成。"""
 
 from __future__ import annotations
 
-import asyncio
-import base64
-import time
-import uuid
 from collections import OrderedDict
-from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Sequence
 from zoneinfo import ZoneInfo
 
-from astrbot.api import logger
 from PIL import Image, ImageDraw, ImageFilter
 
 from ..presentation import clean_name, font_faces, shared_css, theme_class
 from .assets import PortraitAssetResolver
-from .collection import format_collection_rank
-from .commands import format_ten_pull_text
-from .repository import SessionSlotRecord, TenPullRecord
+from .queries import TenPullItem, TenPullResult, format_local_time, resolve_ten_pull
+from .repository import TenPullRecord
 from .service import GachaService
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INTRO_DIR = ROOT / "assets" / "gacha"
-DEFAULT_RESULT_TEMPLATE = ROOT / "templates" / "gacha_result.html"
 
 ANIMATION_VERSION = "nikke-gacha-anim-v2"
 CANVAS_W = 360
@@ -55,24 +47,13 @@ RARITY_PART_B_COLORS = {
     },
 }
 
-GIF_RENDER_TIMEOUT = 12.0
-RESULT_RENDER_TIMEOUT = 30.0
-ONEBOT_SEND_TIMEOUT = 8.0
-ONEBOT_RECALL_TIMEOUT = 3.0
-MAX_PLAY_WAIT_SECONDS = 10.0
-
-
-def _slot_status_badge(slot: SessionSlotRecord) -> tuple[str, str]:
+def _slot_status_badge(item: TenPullItem) -> tuple[str, str]:
+    slot = item.slot
     if slot.outcome_tag == "OVERFLOW":
         return f"溢出 +{slot.labels_gained}", "status-overflow"
     if slot.outcome_tag == "NEW":
         return "NEW", "status-new"
-    rank = format_collection_rank(slot.rarity, slot.after_count)
-    if (slot.rarity == "SSR" and slot.after_count == 4) or (
-        slot.rarity == "SR" and slot.after_count == 3
-    ):
-        return f"{rank} 满破", "status-rank"
-    return rank, "status-rank"
+    return f"{item.rank} 满破" if item.full_limit_break else item.rank, "status-rank"
 
 
 def build_result_image_payload(
@@ -82,11 +63,16 @@ def build_result_image_payload(
     tz: ZoneInfo,
     resolver: PortraitAssetResolver,
 ) -> dict[str, Any]:
-    """构建 2×5 十连静态结算图模板数据（严格按第 1~10 抽顺序，零网络读取）。"""
+    return result_image_payload(resolve_ten_pull(service, record), owner_name, tz, resolver)
+
+
+def result_image_payload(
+    result: TenPullResult, owner_name: str, tz: ZoneInfo, resolver: PortraitAssetResolver,
+) -> dict[str, Any]:
+    """构建 2×5 十连静态结算图数据，按原抽取顺序读取本地素材。"""
+    record = result.record
     safe_owner = clean_name(owner_name)
-    created_local = datetime.fromisoformat(record.created_at).astimezone(tz).strftime(
-        "%Y-%m-%d %H:%M"
-    )
+    created_local = format_local_time(record.created_at, tz)
     cards: list[dict[str, Any]] = []
     text_samples: list[str] = [
         safe_owner,
@@ -94,27 +80,17 @@ def build_result_image_payload(
         "招募结果金票躯体标签余票累计出率溢出满破已收录",
     ]
 
-    for slot in record.slots:
-        char = service.catalog.get_character(slot.character_id)
-        name = char.name_cn if char is not None else f"ID:{slot.character_id}"
-        res = resolver.resolve(char.resource_id) if char is not None else None
-        portrait_data_uri: str | None = None
-        portrait_kind = "placeholder"
-        if res is not None and res.path is not None:
-            raw_bytes = res.path.read_bytes()
-            portrait_data_uri = "data:image/webp;base64," + base64.b64encode(raw_bytes).decode(
-                "ascii"
-            )
-            portrait_kind = res.kind
-
-        status_label, status_class = _slot_status_badge(slot)
-        text_samples.append(name)
+    for item in result.items:
+        slot, char = item.slot, item.character
+        portrait_data_uri, portrait_kind = resolver.embedded_image(char.resource_id) if char else (None, "placeholder")
+        status_label, status_class = _slot_status_badge(item)
+        text_samples.append(item.name)
         text_samples.append(status_label)
         cards.append(
             {
                 "slot": slot.slot,
                 "character_id": slot.character_id,
-                "name": name,
+                "name": item.name,
                 "rarity": slot.rarity,
                 "portrait_data_uri": portrait_data_uri,
                 "portrait_kind": portrait_kind,
@@ -407,189 +383,3 @@ class GachaGifRenderer:
         while len(self._cache) > self.cache_capacity:
             self._cache.popitem(last=False)
         return gif_bytes, wait_seconds
-
-
-async def _send_onebot_segments(
-    bot: Any,
-    group_id: str,
-    sender_id: str,
-    routing: dict[str, Any],
-    segments: list[dict[str, Any]],
-) -> int | None:
-    if group_id and str(group_id).isdigit():
-        resp = await asyncio.wait_for(
-            bot.send_group_msg(group_id=int(group_id), message=segments, **routing),
-            timeout=ONEBOT_SEND_TIMEOUT,
-        )
-    elif sender_id and str(sender_id).isdigit():
-        resp = await asyncio.wait_for(
-            bot.send_private_msg(user_id=int(sender_id), message=segments, **routing),
-            timeout=ONEBOT_SEND_TIMEOUT,
-        )
-    else:
-        raise ValueError("缺少有效数字群号或 QQ 号")
-    return resp.get("message_id") if isinstance(resp, dict) else None
-
-
-async def orchestrate_ten_pull_presentation(
-    *,
-    record: TenPullRecord,
-    event: Any,
-    service: GachaService,
-    calendar_renderer: Any,
-    gif_renderer: GachaGifRenderer | None,
-    resolver: PortraitAssetResolver,
-    owner_name: str,
-    tz: ZoneInfo,
-    fast_mode: bool = False,
-    gif_enabled: bool = True,
-    gif_buffer_seconds: float = 1.0,
-    result_format: str = "webp",
-    result_template_path: Path = DEFAULT_RESULT_TEMPLATE,
-):
-    """编排十连视觉演出：GIF 播放等待期间并行渲染结果图，发送结果图成功后撤回 GIF；异常逐级降级。"""
-    template_source = await asyncio.to_thread(
-        result_template_path.read_text, encoding="utf-8"
-    )
-    user = str(event.get_sender_id() or "")
-    safe_owner = clean_name(owner_name)
-    text_fallback = format_ten_pull_text(service, record, tz)
-
-    async def _render_result_image() -> str | None:
-        try:
-            data = await asyncio.to_thread(
-                build_result_image_payload, service, record, owner_name, tz, resolver
-            )
-            fmt = result_format if result_format in {"webp", "jpeg"} else "webp"
-            options = {
-                "prefix": "gacha-result",
-                "output_format": fmt,
-                "target_bytes": 150_000,
-                "soft_cap_bytes": 250_000,
-            }
-            path = await asyncio.wait_for(
-                calendar_renderer.render(template_source, data, options),
-                timeout=RESULT_RENDER_TIMEOUT,
-            )
-            if isinstance(path, str) and path.strip():
-                return path
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning("[妮姬招募] 十连结果图生成失败：%s", type(exc).__name__)
-        return None
-
-    is_aiocqhttp = getattr(event, "get_platform_name", lambda: "")() == "aiocqhttp"
-    bot = getattr(event, "bot", None)
-    group_id = str(event.get_group_id() or "") if hasattr(event, "get_group_id") else ""
-    sender_id = str(event.get_sender_id() or "") if hasattr(event, "get_sender_id") else ""
-    can_onebot_orchestrate = bool(
-        not fast_mode
-        and gif_enabled
-        and gif_renderer is not None
-        and is_aiocqhttp
-        and bot is not None
-        and hasattr(bot, "delete_msg")
-        and ((group_id and group_id.isdigit()) or (sender_id and sender_id.isdigit()))
-    )
-
-    # 快速模式或非 OneBot 适配器：跳过 GIF，直接渲染静态结果图（失败退回纯文本）。
-    if not can_onebot_orchestrate:
-        image_path = await _render_result_image()
-        if image_path is not None:
-            reply = event.make_result().use_t2i(False).at(safe_owner, user).message("\n")
-            return reply.file_image(image_path)
-        return event.make_result().use_t2i(False).at(safe_owner, user).message("\n" + text_fallback)
-
-    raw_event = getattr(getattr(event, "message_obj", None), "raw_message", None)
-    self_id = raw_event.get("self_id") if hasattr(raw_event, "get") else None
-    routing = {"self_id": self_id} if self_id else {}
-
-    # 1. 并行启动静态结算图渲染，不等待 GIF 播完再开始。
-    result_task = asyncio.create_task(_render_result_image())
-
-    gif_msg_id: int | None = None
-    gif_duration = 0.0
-    gif_sent_at = 0.0
-    rarities = tuple(slot.rarity for slot in record.slots)
-
-    # 2. 合成并发送单一完整 GIF（Part A + Part B）。
-    try:
-        gif_bytes, gif_duration = await asyncio.wait_for(
-            asyncio.to_thread(gif_renderer.render_bytes, rarities),
-            timeout=GIF_RENDER_TIMEOUT,
-        )
-        gif_segments = [
-            {
-                "type": "image",
-                "data": {"file": "base64://" + base64.b64encode(gif_bytes).decode("ascii")},
-            }
-        ]
-        gif_msg_id = await _send_onebot_segments(bot, group_id, sender_id, routing, gif_segments)
-        gif_sent_at = time.monotonic()
-    except asyncio.CancelledError:
-        result_task.cancel()
-        raise
-    except Exception as exc:
-        logger.warning("[妮姬招募] 招募动画合成或发送失败，直接发送结果：%s", type(exc).__name__)
-        gif_msg_id = None
-
-    # 3. GIF 发送成功后，按实际编码时长 + 缓冲等待，再等待并取得静态结果图。
-    if gif_msg_id is not None:
-        wait_budget = min(MAX_PLAY_WAIT_SECONDS, max(0.0, gif_duration + max(0.0, gif_buffer_seconds)))
-        elapsed = time.monotonic() - gif_sent_at
-        remaining_wait = wait_budget - elapsed
-        if remaining_wait > 0:
-            await asyncio.sleep(remaining_wait)
-
-    image_path = await result_task
-
-    # 4. 构造结果消息并发送；确认结果发送成功后再撤回本次 GIF。
-    result_sent = False
-    if image_path is not None:
-        try:
-            img_bytes = await asyncio.to_thread(Path(image_path).read_bytes)
-            result_segments = [
-                {"type": "at", "data": {"qq": sender_id}},
-                {"type": "text", "data": {"text": "\n"}},
-                {
-                    "type": "image",
-                    "data": {"file": "base64://" + base64.b64encode(img_bytes).decode("ascii")},
-                },
-            ]
-            await _send_onebot_segments(bot, group_id, sender_id, routing, result_segments)
-            result_sent = True
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning("[妮姬招募] 十连结果图 OneBot 发送失败：%s", type(exc).__name__)
-    else:
-        try:
-            text_segments = [
-                {"type": "at", "data": {"qq": sender_id}},
-                {"type": "text", "data": {"text": "\n" + text_fallback}},
-            ]
-            await _send_onebot_segments(bot, group_id, sender_id, routing, text_segments)
-            result_sent = True
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning("[妮姬招募] 十连纯文本结果 OneBot 发送失败：%s", type(exc).__name__)
-
-    if result_sent and gif_msg_id is not None:
-        try:
-            await asyncio.wait_for(
-                bot.delete_msg(message_id=gif_msg_id, **routing),
-                timeout=ONEBOT_RECALL_TIMEOUT,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning("[妮姬招募] 招募动画撤回失败：%s", type(exc).__name__)
-
-    if result_sent:
-        return None
-    # OneBot 主动发送结果失败时，保留已发 GIF，并通过标准事件返回值再试一次文本提示（含编号）。
-    return event.make_result().use_t2i(False).at(safe_owner, user).message(
-        "\n" + text_fallback
-    )

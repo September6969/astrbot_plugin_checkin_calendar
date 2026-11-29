@@ -5,6 +5,19 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      baseline_sha:
+        description: "可选的性能对照基准提交（完整 Git SHA）"
+        type: string
+        required: false
+      candidate_first:
+        description: "先测候选版，以复核执行顺序对尾延迟的影响"
+        type: boolean
+        default: false
+      verify_visual_compatibility:
+        description: "同时比对基准提交的正式模板像素与动画字节"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,17 +32,22 @@ jobs:
         python: ["3.12", "3.13"]
     env:
       ASTRBOT_ROOT: /tmp/checkin-calendar-astrbot
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Install test dependencies
         run: python -m pip install -r requirements-dev.txt
+      - name: Run static checks
+        run: python -m ruff check .
       - name: Run regression tests
         run: python -m pytest -q
       - name: Compile Python sources
-        run: python -m compileall -q main.py store.py presentation.py rendering.py ranking.py scripts tests
+        run: python -m compileall -q .
       - name: Build installation archive
         run: python scripts/package.py --output dist/astrbot_plugin_checkin_calendar.zip
       - name: Validate installation archive
@@ -39,22 +57,59 @@ jobs:
         run: python -m playwright install --with-deps chromium
       - name: Render and check production template
         if: matrix.python == '3.12'
-        run: python scripts/preview.py --output previews
+        run: python scripts/preview.py --output previews/calendar
       - name: Verify production local renderer
         if: matrix.python == '3.12'
         run: python scripts/check_local_render.py --output previews/local
       - name: Render ranking previews
         if: matrix.python == '3.12'
         run: python scripts/preview_ranking.py --output previews/ranking
-      - name: Upload preview evidence
+      - name: Render history and recruitment templates
         if: matrix.python == '3.12'
-        uses: actions/upload-artifact@v4
+        run: |
+          python scripts/preview_history.py --output previews/history
+          python scripts/preview_redesign.py --output previews/redesign
+      - name: Render and decode motion previews
+        if: matrix.python == '3.12'
+        run: python scripts/preview_animation.py --output previews/animation
+      - name: Compare performance against selected baseline
+        if: matrix.python == '3.12' && github.event_name == 'workflow_dispatch' && inputs.baseline_sha != ''
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_sha }}
+          VERIFY_VISUALS: ${{ inputs.verify_visual_compatibility }}
+          CANDIDATE_FIRST: ${{ inputs.candidate_first }}
+        run: |
+          [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags --depth=1 origin "$BASELINE_SHA"
+          baseline="$RUNNER_TEMP/calendar-baseline/astrbot_plugin_checkin_calendar"
+          git worktree add --detach "$baseline" FETCH_HEAD
+          trap 'git worktree remove "$baseline"' EXIT
+          benchmark() {
+            python scripts/benchmark_refactoring.py --repo "$1" --one-cpu --output "previews/performance/$2.json"
+          }
+          if [[ "$CANDIDATE_FIRST" == "true" ]]; then
+            benchmark "$PWD" candidate
+            benchmark "$baseline" baseline
+          else
+            benchmark "$baseline" baseline
+            benchmark "$PWD" candidate
+          fi
+          if [[ "$VERIFY_VISUALS" == "true" ]]; then
+            python scripts/preview_redesign.py --repo "$baseline" --output "$RUNNER_TEMP/calendar-original-previews"
+            python scripts/check_refactor_visuals.py \
+              --original-images "$RUNNER_TEMP/calendar-original-previews" --images previews/redesign \
+              --baseline previews/performance/baseline.json --candidate previews/performance/candidate.json \
+              --output previews/performance/visual-compatibility.json
+          fi
+      - name: Upload preview evidence
+        if: always() && matrix.python == '3.12'
+        uses: actions/upload-artifact@v7
         with:
           name: calendar-previews
           path: previews/
       - name: Upload installation archive
-        if: matrix.python == '3.12'
-        uses: actions/upload-artifact@v4
+        if: always() && matrix.python == '3.12'
+        uses: actions/upload-artifact@v7
         with:
           name: checkin-calendar-plugin
           path: dist/

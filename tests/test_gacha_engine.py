@@ -1,4 +1,4 @@
-"""Phase 2 & 3 概率模型、nikke-balance-v1 双向仓检与十连顺序引擎测试。"""
+"""概率模型、nikke-balance-v1 双向仓检与十连顺序引擎测试。"""
 
 from __future__ import annotations
 

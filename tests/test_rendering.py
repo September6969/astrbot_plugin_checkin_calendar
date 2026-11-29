@@ -12,7 +12,7 @@ from astrbot_plugin_checkin_calendar.rendering import CalendarRenderer, _compact
 
 @pytest.fixture
 def runtime(tmp_path, monkeypatch):
-    page = SimpleNamespace(set_default_timeout=Mock(), set_content=AsyncMock(), evaluate=AsyncMock(), screenshot=AsyncMock())
+    page = SimpleNamespace(set_default_timeout=Mock(), set_content=AsyncMock(), evaluate=AsyncMock(), screenshot=AsyncMock(return_value=b'preview'))
     context = SimpleNamespace(route=AsyncMock(), new_page=AsyncMock(return_value=page), close=AsyncMock())
     browser = SimpleNamespace(is_connected=Mock(return_value=True), new_context=AsyncMock(return_value=context), close=AsyncMock())
     driver = SimpleNamespace(chromium=SimpleNamespace(launch=AsyncMock(return_value=browser)), stop=AsyncMock())
@@ -74,6 +74,7 @@ async def test_concurrent_requests_are_serial_and_waiter_cancel_does_not_close_a
     async def screenshot(**kwargs):
         entered.set()
         await release.wait()
+        return b'preview'
     page.screenshot.side_effect = screenshot
     first = asyncio.create_task(renderer.render('{{name}}', {'name':'甲'}, {}))
     await entered.wait()
@@ -145,3 +146,56 @@ async def test_calendar_compacts_png_and_keeps_swatches(runtime):
 def test_calendar_compression_keeps_original_on_invalid_input():
     original = b"unreadable screenshot"
     assert _compact_calendar_png(original, []) == original
+
+
+@pytest.mark.asyncio
+async def test_close_cancels_active_screenshot_and_rejects_waiter(runtime):
+    renderer, page, context, browser, driver, factory = runtime
+    entered = asyncio.Event()
+
+    async def screenshot(**kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    page.screenshot.side_effect = screenshot
+    first = asyncio.create_task(renderer.render("first", {}, {}))
+    await asyncio.wait_for(entered.wait(), 2)
+    second = asyncio.create_task(renderer.render("second", {}, {}))
+    await asyncio.wait_for(renderer.close(), 2)
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    with pytest.raises(RuntimeError, match="已关闭"):
+        await second
+    browser.close.assert_awaited_once()
+    driver.stop.assert_awaited_once()
+    assert not list(renderer.output_dir.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_cancelled_static_encode_does_not_overlap_next_request(runtime, monkeypatch):
+    from threading import Event
+
+    renderer, page, context, browser, driver, factory = runtime
+    entered, release = Event(), Event()
+
+    def encode(data, colors):
+        entered.set()
+        assert release.wait(3)
+        return data
+
+    monkeypatch.setattr("astrbot_plugin_checkin_calendar.rendering._compact_calendar_png", encode)
+    first = asyncio.create_task(renderer.render("first", {}, {"compact_png": True}))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = asyncio.create_task(renderer.render("second", {}, {}))
+        await asyncio.sleep(0)
+        assert page.screenshot.await_count == 1
+        release.set()
+        assert Path(await asyncio.wait_for(second, 2)).read_bytes() == b"preview"
+        assert page.screenshot.await_count == 2
+    finally:
+        release.set()
+        await renderer.close()

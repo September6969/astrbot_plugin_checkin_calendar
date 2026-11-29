@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
-import math
 import secrets
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+
+from .database import connect, transaction
+from .risk import DEFAULT_BLAST_MAX_PERCENT, DRAW_RESOLUTION, blast_probability, historical_risk
 
 
 @dataclass(frozen=True)
@@ -36,13 +39,8 @@ class RankingSnapshot:
     entries: list[RankEntry]
 
 
-SHORT_HALF_LIFE_HOURS = 6.0
-LONG_HALF_LIFE_HOURS = 36.0
-RISK_SCALE = 4.0
-DRAW_RESOLUTION = 1_000_000
 DEFAULT_COOLDOWN_MINUTES = 120
 DEFAULT_BLAST_COOLDOWN_MINUTES = 720
-DEFAULT_BLAST_MAX_PERCENT = 80
 MAX_COOLDOWN_MINUTES = 10_080
 HISTORY_PAGE_SIZE = 10
 
@@ -55,12 +53,6 @@ def bounded_int(value: object, default: int, minimum: int, maximum: int) -> int:
         return min(maximum, max(minimum, int(value)))
     except ValueError:
         return default
-
-
-def blast_probability(short_load: float, long_load: float, max_percent: float = DEFAULT_BLAST_MAX_PERCENT) -> float:
-    """双时间尺度负荷经 Weibull 累积风险映射，使用 expm1 保留低风险精度。"""
-    load = 0.75 * short_load + 0.25 * long_load
-    return max_percent * -math.expm1(-(load / RISK_SCALE) ** 2)
 
 
 @dataclass(frozen=True)
@@ -124,6 +116,7 @@ class CalendarStore:
         blast_cooldown_minutes: int = DEFAULT_BLAST_COOLDOWN_MINUTES,
         blast_max_percent: int = DEFAULT_BLAST_MAX_PERCENT,
         on_entry_event=None,
+        initialize: bool = True,
     ):
         self.cooldown_minutes = bounded_int(cooldown_minutes, DEFAULT_COOLDOWN_MINUTES, 0, MAX_COOLDOWN_MINUTES)
         self.blast_cooldown_minutes = bounded_int(
@@ -132,40 +125,60 @@ class CalendarStore:
         self.blast_max_percent = bounded_int(blast_max_percent, DEFAULT_BLAST_MAX_PERCENT, 0, 100)
         self._on_entry_event = on_entry_event
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        con = self._connect()
-        try:
-            con.executescript("""
-                BEGIN IMMEDIATE;
-                CREATE TABLE IF NOT EXISTS entries (
+        if initialize:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with closing(self._connect()) as con, transaction(con, write=True):
+                self.ensure_schema(con)
+
+    @classmethod
+    def ensure_schema(cls, con):
+        """在调用方的写事务中创建表和索引，并回填历史判定。"""
+        con.execute(
+            """CREATE TABLE IF NOT EXISTS entries (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     actor TEXT NOT NULL,
                     day TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     undone INTEGER NOT NULL DEFAULT 0 CHECK(undone IN (0,1))
-                );
-                CREATE INDEX IF NOT EXISTS entries_actor_day ON entries(actor, day, undone);
-                CREATE INDEX IF NOT EXISTS entries_actor_recent ON entries(actor, id DESC);
-                CREATE TABLE IF NOT EXISTS blast_cooldowns (
+                )"""
+        )
+        con.execute(
+            """CREATE INDEX IF NOT EXISTS entries_actor_day ON entries(actor, day, undone)"""
+        )
+        con.execute(
+            """CREATE INDEX IF NOT EXISTS entries_actor_recent ON entries(actor, id DESC)"""
+        )
+        con.execute(
+            """CREATE TABLE IF NOT EXISTS blast_cooldowns (
                     actor TEXT PRIMARY KEY,
                     available_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS cooldown_resets (
+                )"""
+        )
+        con.execute(
+            """CREATE TABLE IF NOT EXISTS cooldown_resets (
                     actor TEXT PRIMARY KEY,
                     last_entry_id INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS display_names (
+                )"""
+        )
+        con.execute(
+            """CREATE TABLE IF NOT EXISTS display_names (
                     actor TEXT PRIMARY KEY,
                     name TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS entries_month ON entries(day, undone, actor);
-                CREATE TABLE IF NOT EXISTS receipts (
+                )"""
+        )
+        con.execute(
+            """CREATE INDEX IF NOT EXISTS entries_month ON entries(day, undone, actor)"""
+        )
+        con.execute(
+            """CREATE TABLE IF NOT EXISTS receipts (
                     actor TEXT NOT NULL,
                     token TEXT NOT NULL,
                     result TEXT NOT NULL,
                     PRIMARY KEY(actor, token)
-                );
-                CREATE TABLE IF NOT EXISTS draw_history (
+                )"""
+        )
+        con.execute(
+            """CREATE TABLE IF NOT EXISTS draw_history (
                     id INTEGER PRIMARY KEY,
                     actor TEXT NOT NULL,
                     day TEXT NOT NULL,
@@ -176,22 +189,24 @@ class CalendarStore:
                     cooldown_until TEXT,
                     source TEXT NOT NULL CHECK(source IN ('native','legacy_entry','legacy_receipt')),
                     CHECK((result='added') = (entry_id IS NOT NULL))
-                );
-                CREATE INDEX IF NOT EXISTS draw_history_order
-                    ON draw_history(actor, COALESCE(created_at, day) DESC, id DESC);
-                CREATE INDEX IF NOT EXISTS draw_history_result_order
-                    ON draw_history(actor, result, COALESCE(created_at, day) DESC, id DESC);
-                CREATE INDEX IF NOT EXISTS draw_history_month
-                    ON draw_history(actor, day, result);
-                CREATE TABLE IF NOT EXISTS history_migrations (version INTEGER PRIMARY KEY);
-            """)
-            self._migrate_history(con)
-            con.commit()
-        except BaseException:
-            con.rollback()
-            raise
-        finally:
-            con.close()
+                )"""
+        )
+        con.execute(
+            """CREATE INDEX IF NOT EXISTS draw_history_order
+                    ON draw_history(actor, COALESCE(created_at, day) DESC, id DESC)"""
+        )
+        con.execute(
+            """CREATE INDEX IF NOT EXISTS draw_history_result_order
+                    ON draw_history(actor, result, COALESCE(created_at, day) DESC, id DESC)"""
+        )
+        con.execute(
+            """CREATE INDEX IF NOT EXISTS draw_history_month
+                    ON draw_history(actor, day, result)"""
+        )
+        con.execute(
+            """CREATE TABLE IF NOT EXISTS history_migrations (version INTEGER PRIMARY KEY)"""
+        )
+        cls._migrate_history(con)
 
     @classmethod
     def _legacy_timestamp(cls, value):
@@ -231,10 +246,7 @@ class CalendarStore:
         con.execute("INSERT INTO history_migrations(version) VALUES (1)")
 
     def _connect(self):
-        con = sqlite3.connect(self.path, timeout=15)
-        con.execute("PRAGMA busy_timeout=15000")
-        con.execute("PRAGMA foreign_keys=ON")
-        return con
+        return connect(self.path)
 
     def change(self, actor: str, token: str | None, action: str, now: datetime) -> Change:
         if action not in {"add", "undo", "reset_cooldown", "reset_all_cooldowns"}:
@@ -242,13 +254,10 @@ class CalendarStore:
         if not actor or now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("缺少用户身份或时区")
         # 每次操作使用独立连接；写锁、去重和撤销必须处于同一事务。
-        con = self._connect()
-        try:
-            con.execute("BEGIN IMMEDIATE")
+        with closing(self._connect()) as con, transaction(con, write=True):
             if token:
                 previous = con.execute("SELECT result FROM receipts WHERE actor=? AND token=?", (actor, token)).fetchone()
                 if previous:
-                    con.commit()
                     return Change(**json.loads(previous[0]), replay=True)
             day = now.date().isoformat()
             entry_id = None
@@ -310,13 +319,7 @@ class CalendarStore:
                     self._on_entry_event(con, "undone", actor, undone_entry_id, now)
             if token:
                 con.execute("INSERT INTO receipts(actor,token,result) VALUES (?,?,?)", (actor, token, json.dumps({"status": result.status, "day": result.day, "available_at": result.available_at, "risk_percent": result.risk_percent})))
-            con.commit()
             return result
-        except BaseException:
-            con.rollback()
-            raise
-        finally:
-            con.close()
 
     @staticmethod
     def _timestamp(value):
@@ -329,22 +332,11 @@ class CalendarStore:
             raise sqlite3.DataError("历史时间无效或缺少时区") from None
 
     def _risk(self, con, actor, now):
+        rows = con.execute("SELECT created_at FROM entries WHERE actor=?", (actor,))
+        today, recent, probability = historical_risk(
+            (self._timestamp(stamp) for (stamp,) in rows), now, self.blast_max_percent,
+        )
         utc_now = now.astimezone(timezone.utc)
-        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
-        recent_start = utc_now - timedelta(hours=72)
-        # 全部成功记录按绝对时间衰减，不按午夜或72小时硬截断；撤销不消除负荷。
-        short_terms, long_terms = [], []
-        today = recent = 0
-        for (created_at,) in con.execute("SELECT created_at FROM entries WHERE actor=?", (actor,)):
-            when = self._timestamp(created_at)
-            if when > utc_now:
-                continue
-            age_hours = (utc_now - when).total_seconds() / 3600
-            short_terms.append(2.0 ** (-age_hours / SHORT_HALF_LIFE_HOURS))
-            long_terms.append(2.0 ** (-age_hours / LONG_HALF_LIFE_HOURS))
-            today += when >= day_start
-            recent += when > recent_start
-        probability = blast_probability(math.fsum(short_terms), math.fsum(long_terms), self.blast_max_percent)
         deadline = None
         blast_cooling = False
         blast = con.execute("SELECT available_at FROM blast_cooldowns WHERE actor=?", (actor,)).fetchone()
@@ -368,23 +360,30 @@ class CalendarStore:
     def risk(self, actor, now):
         if not actor or now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("缺少用户身份或时区")
-        con = self._connect()
-        try:
-            con.execute("BEGIN")
+        with closing(self._connect()) as con, transaction(con):
             return self._risk(con, actor, now)
-        finally:
-            con.close()
 
     def month(self, actor: str, month: str) -> MonthSnapshot:
+        with closing(self._connect()) as con:
+            return self._read_month(con, actor, month)
+
+    def month_and_risk(self, actor: str, month: str, now: datetime) -> tuple[MonthSnapshot, RiskState]:
+        if not actor or now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("缺少用户身份或时区")
+        with closing(self._connect()) as con, transaction(con):
+            return self._read_month(con, actor, month), self._risk(con, actor, now)
+
+    @staticmethod
+    def _read_month(con, actor: str, month: str) -> MonthSnapshot:
         start = date.fromisoformat(month + "-01")
         if f"{start.year:04d}-{start.month:02d}" != month:
             raise ValueError("月份格式应为 YYYY-MM")
         end = date(start.year + 1, 1, 1) if start.month == 12 else date(start.year, start.month + 1, 1)
-        con = self._connect()
-        try:
-            rows = con.execute("SELECT day, COUNT(*) FROM entries WHERE actor=? AND day>=? AND day<? AND undone=0 GROUP BY day", (actor, start.isoformat(), end.isoformat())).fetchall()
-        finally:
-            con.close()
+        rows = con.execute(
+            """SELECT day, COUNT(*) FROM entries
+               WHERE actor=? AND day>=? AND day<? AND undone=0 GROUP BY day""",
+            (actor, start.isoformat(), end.isoformat()),
+        )
         counts = {int(day[-2:]): count for day, count in rows}
         return MonthSnapshot(month, counts, sum(counts.values()), len(counts))
 
@@ -402,9 +401,7 @@ class CalendarStore:
             where += " AND h.day>=? AND h.day<?"
             params.extend((start.isoformat(), end.isoformat()))
         join = "FROM draw_history h LEFT JOIN entries e ON e.id=h.entry_id AND e.actor=h.actor"
-        con = self._connect()
-        try:
-            con.execute("BEGIN")
+        with closing(self._connect()) as con, transaction(con):
             stats = HistoryStats(*con.execute(
                 f"""SELECT COUNT(*), COUNT(CASE WHEN h.result='blasted' THEN 1 END),
                            COUNT(CASE WHEN e.undone=1 THEN 1 END), COUNT(h.risk_percent),
@@ -428,31 +425,22 @@ class CalendarStore:
                     (*params, HISTORY_PAGE_SIZE, (page - 1) * HISTORY_PAGE_SIZE),
                 )]
             return HistorySnapshot(month, blast_only, page, pages, matching, stats, records)
-        finally:
-            con.close()
 
     def save_name(self, actor: str, name: str):
         if not name.strip():
             return
-        con = self._connect()
-        try:
+        with closing(self._connect()) as con, transaction(con):
             con.execute("INSERT INTO display_names(actor,name) VALUES (?,?) ON CONFLICT(actor) DO UPDATE SET name=excluded.name", (actor, name))
-            con.commit()
-        finally:
-            con.close()
 
     def ranking(self, platform: str, bot: str, month: str) -> RankingSnapshot:
         start = date.fromisoformat(month + "-01")
         end = date(start.year + 1, 1, 1) if start.month == 12 else date(start.year, start.month + 1, 1)
-        con = self._connect()
-        try:
+        with closing(self._connect()) as con:
             # 单次聚合得到完整总数与前十，昵称只用于展示，不作为分组键。
             rows = con.execute("""SELECT e.actor, COALESCE(n.name,''), COUNT(*), COUNT(DISTINCT e.day)
                 FROM entries e LEFT JOIN display_names n ON n.actor=e.actor
                 WHERE e.day>=? AND e.day<? AND e.undone=0 GROUP BY e.actor""",
                 (start.isoformat(), end.isoformat())).fetchall()
-        finally:
-            con.close()
         entries = []
         for actor, name, total, days in rows:
             try:

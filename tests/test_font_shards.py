@@ -39,7 +39,7 @@ def test_all_original_supported_characters_remain_available():
 
 def test_static_template_and_messages_have_font_coverage():
     root = Path(__file__).parents[1]
-    text = ''.join((root / p).read_text(encoding='utf-8') for p in ('templates/calendar.html', 'main.py', 'presentation.py'))
+    text = ''.join((root / p).read_text(encoding='utf-8') for p in ('templates/calendar.html', 'adapters/checkin.py', 'presentation.py'))
     # 校验页面使用的汉字，源码中新注释不属于实际页面文案。
     visible = '本月的馆足迹打卡月历本月累计打卡天数今日记录查看范围整月周一开始方框标记今天二三四五六日这个月还没有记录从一次打卡开始记录成功已撤销今天最近一次今天没有可撤销的记录这条消息已处理未重复计数或撤销'
     assert all(char in text for char in visible)

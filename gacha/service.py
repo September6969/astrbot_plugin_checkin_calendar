@@ -64,23 +64,25 @@ class GachaService:
         query: str,
         now: datetime,
     ) -> tuple[GoldenMileageEntry, CharacterRecord]:
-        active = self.catalog.get_active_golden_mileage(now)
+        snapshot = self.catalog.snapshot
+        active = self.catalog.get_active_golden_mileage(now, snapshot=snapshot)
         if not active:
             raise ExchangeUnavailableError(
                 "当前暂无已核验的黄金里程可兑换 UP 角色，请等待卡池快照更新。"
             )
+        characters = self.catalog.lookup_characters((entry.character_id for entry in active), snapshot=snapshot)
         needle = query.strip().casefold()
         if not needle:
             names = "、".join(
-                self.catalog.get_character(e.character_id).name_cn
+                characters[e.character_id].name_cn
                 for e in active
-                if self.catalog.get_character(e.character_id) is not None
+                if e.character_id in characters
             )
             raise ExchangeUnavailableError(f"请指定兑换角色名。当前可兑换：{names}")
 
         candidates: list[tuple[GoldenMileageEntry, CharacterRecord]] = []
         for entry in active:
-            char = self.catalog.get_character(entry.character_id)
+            char = characters.get(entry.character_id)
             if char is not None:
                 candidates.append((entry, char))
 
@@ -116,7 +118,7 @@ class GachaService:
             names = "、".join(c.name_cn for _, c in partial)
             raise ExchangeUnavailableError(f"匹配到多个可兑换角色，请使用完整名称：{names}")
 
-        all_chars = self.catalog.find_characters_by_name(query)
+        all_chars = self.catalog.find_characters_by_name(query, snapshot=snapshot)
         if all_chars:
             raise ExchangeUnavailableError(
                 f"角色「{all_chars[0].name_cn}」不在当前黄金里程可兑换 UP 名单中。"

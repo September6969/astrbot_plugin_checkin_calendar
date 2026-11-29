@@ -1,4 +1,4 @@
-"""只打包插件源码和必要资源，排除运行记录、缓存与预览图。"""
+"""构建只含运行文件及公开素材同步工具的 AstrBot 安装包。"""
 
 import argparse
 import hashlib
@@ -7,27 +7,38 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TOP_LEVEL = {"__init__.py", "main.py", "store.py", "presentation.py", "rendering.py", "ranking.py", "history.py", "roulette.py", "metadata.yaml", "_conf_schema.json", "requirements.txt", "requirements-dev.txt", "pyproject.toml", "README.md", "LICENSE", "VALIDATION.md", ".gitignore"}
+TOP_LEVEL = {
+    "__init__.py", "_conf_schema.json", "config.py", "database.py", "history.py",
+    "LICENSE", "main.py", "metadata.yaml", "presentation.py", "ranking.py",
+    "README.md", "rendering.py", "rendering_jobs.py", "requirements.txt", "risk.py",
+    "roulette.py", "runtime.py", "store.py",
+}
+RUNTIME_PACKAGES = ("adapters", "gacha")
+BUNDLED_SCRIPTS = ("scripts/sync_nikke_assets.py",)
+ASSET_SUFFIXES = {".woff2", ".ttf", ".png", ".webp", ".gif", ".json", ".md", ".txt"}
+
+
+def runtime_files(root: Path = ROOT):
+    files = [root / name for name in (*TOP_LEVEL, *BUNDLED_SCRIPTS)]
+    for name in RUNTIME_PACKAGES:
+        files.extend((root / name).rglob("*.py"))
+    files.extend(path for path in (root / "assets").rglob("*") if path.is_file() and path.suffix in ASSET_SUFFIXES)
+    files.extend(
+        path for path in (root / "templates").rglob("*") if path.is_file() and path.suffix in {".html", ".css"}
+    )
+    return sorted(files)
 
 
 def build(output: Path):
     output.parent.mkdir(parents=True, exist_ok=True)
-    files = [p for p in ROOT.rglob("*") if p.is_file() and (
-        (p.parent == ROOT and p.name in TOP_LEVEL)
-        or (
-            p.relative_to(ROOT).parts[0] in {"assets", "templates", "scripts", "tests", "gacha"}
-            and "__pycache__" not in p.parts
-            and p.suffix in {".py", ".html", ".css", ".woff2", ".ttf", ".png", ".webp", ".gif", ".json", ".md", ".txt"}
-        )
-    )]
     manifest = {}
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for p in sorted(files):
-            name = str(Path("astrbot_plugin_checkin_calendar") / p.relative_to(ROOT)).replace("\\", "/")
-            archive.write(p, name)
-            manifest[name] = hashlib.sha256(p.read_bytes()).hexdigest()
+        for path in runtime_files():
+            member = "astrbot_plugin_checkin_calendar/" + path.relative_to(ROOT).as_posix()
+            archive.write(path, member)
+            manifest[member] = hashlib.sha256(path.read_bytes()).hexdigest()
     output.with_suffix(".manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"已打包 {len(files)} 个文件：{output}（{output.stat().st_size:,} bytes）")
+    print(f"已打包 {len(manifest)} 个文件：{output}（{output.stat().st_size:,} bytes）")
 
 
 if __name__ == "__main__":
