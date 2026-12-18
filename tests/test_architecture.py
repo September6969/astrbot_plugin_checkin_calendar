@@ -17,11 +17,12 @@ PRESENTATION = {
 
 def runtime_modules():
     paths = [
-        *ROOT.glob("*.py"), *(ROOT / "gacha").rglob("*.py"), *(ROOT / "adapters").rglob("*.py"),
+        *ROOT.glob("*.py"),
+        *(path for package in ("gacha", "adapters", "application") for path in (ROOT / package).rglob("*.py")),
     ]
     for path in paths:
         parts = path.relative_to(ROOT).with_suffix("").parts
-        if parts[-1] == "__init__":
+        if parts[-1] == "__init__" and parts[:-1] != ("application",):
             continue
         name = ".".join(parts)
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -84,6 +85,15 @@ def test_presentation_has_no_direct_database_operations():
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 assert node.func.attr not in sql_methods, (name, node.lineno, node.func.attr)
+
+
+def test_checkin_application_depends_only_on_data_contracts():
+    allowed = {"dataclasses", "datetime", "typing"}
+    modules = {name: set(import_names(name, tree)) for name, tree in runtime_modules() if name.startswith("application.")}
+    assert "application.checkin" in modules
+    for name, dependencies in modules.items():
+        forbidden = {dep for dep in dependencies if dep not in allowed and not dep.startswith(PACKAGE + ".application.")}
+        assert not forbidden, (name, forbidden)
 
 
 def test_entry_imports_only_adapters_configuration_and_runtime():

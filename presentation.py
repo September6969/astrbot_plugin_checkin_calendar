@@ -3,13 +3,16 @@
 import base64
 import calendar
 import json
+import math
 import re
 import unicodedata
 from functools import lru_cache
 from datetime import date, datetime
 from pathlib import Path
+from typing import cast
 from zoneinfo import ZoneInfo
 
+from .application.checkin import ChangeResult, StatusSnapshot
 from .store import MonthSnapshot
 
 ROOT = Path(__file__).resolve().parent
@@ -113,3 +116,50 @@ def format_probability(percent: float, *, decimal_places: int = 1) -> str:
     if percent < minimum:
         return f"<{minimum:.{decimal_places}f}%"
     return f"{percent:.{decimal_places}f}%"
+
+
+_CHECKIN_REPLAY = "这条消息已处理，未重复计数或撤销"
+
+
+def checkin_blast_notice(result: ChangeResult, now: datetime, timezone: ZoneInfo) -> str:
+    until = datetime.fromisoformat(cast(str, result.available_at))
+    remaining = max(0, math.ceil((until - now).total_seconds()))
+    hours, seconds = divmod(remaining, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    deadline = until.astimezone(timezone).strftime("%m-%d %H:%M:%S")
+    if result.status == "blasted":
+        message = f"💥 炸膛了！本次概率 {format_probability(result.risk_percent)}，本次不计数。"
+    else:
+        message = "还在炸膛冷却中，歇会儿吧！本次不计数，也不会延长冷却。"
+    message += f"\n冷却至 {deadline}（{timezone.key}），剩余{hours}小时{minutes}分钟{seconds}秒。"
+    if result.replay:
+        message = "这条消息已处理，以下为当时结果，不会重新抽签或延长冷却。\n" + message
+        if not remaining:
+            message += "\n该次冷却已结束；请发送新消息查询或记录。"
+    return message
+
+
+def checkin_cooldown_notice(result: ChangeResult, now: datetime, cooldown_minutes: int) -> str:
+    remaining = max(1, math.ceil((datetime.fromisoformat(cast(str, result.available_at)) - now).total_seconds()))
+    hours, seconds = divmod(remaining, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    wait = (f"{hours}小时" if hours else "") + (f"{minutes}分钟" if minutes else "") + (f"{seconds}秒" if seconds else "")
+    message = f"注意身体，歇会儿吧！（每{cooldown_minutes}分钟只能记录一次哦）\n还需等待{wait}。"
+    return _CHECKIN_REPLAY if result.replay else message
+
+
+def checkin_change_message(result: ChangeResult) -> str:
+    message = {"added": "记录成功", "undone": "已撤销今天最近一次", "empty": "今天没有可撤销的记录"}[result.status]
+    if result.status == "added" and result.risk_percent:
+        message += f"（本次炸膛概率 {format_probability(result.risk_percent)}，未触发）"
+    return _CHECKIN_REPLAY if result.replay else message
+
+
+def checkin_status_message(state: StatusSnapshot, timezone: ZoneInfo) -> str:
+    message = f"下次有效打卡炸膛概率：{format_probability(state.risk_percent)} · 当天 {state.today_count} 次 · 近72小时 {state.recent_count} 次（含已撤销）"
+    if state.available_at:
+        deadline = datetime.fromisoformat(state.available_at).astimezone(timezone).strftime("%m-%d %H:%M:%S")
+        message += f"\n{'炸膛' if state.blast_cooling else '普通'}冷却至 {deadline}（{timezone.key}）"
+    else:
+        message += "\n当前无冷却。"
+    return message

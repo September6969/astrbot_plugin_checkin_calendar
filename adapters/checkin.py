@@ -1,7 +1,6 @@
 """签到、历史与排行榜的 AstrBot 命令适配。"""
 
 import asyncio
-import math
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -10,10 +9,21 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import At, AtAll
 
+from ..application.checkin import CalendarRequest, CheckinStorageError
 from ..config import valid_qq
 from ..gacha.commands import format_checkin_gacha_hint
 from ..history import history_payload, history_text, parse_history_args
-from ..presentation import clean_name, font_faces, format_probability, parse_month, payload, text_summary
+from ..presentation import (
+    checkin_blast_notice,
+    checkin_change_message,
+    checkin_cooldown_notice,
+    checkin_status_message,
+    clean_name,
+    font_faces,
+    parse_month,
+    payload,
+    text_summary,
+)
 from ..ranking import ranking_payload, ranking_text
 from ..roulette import ROULETTE_MIN_VIEW_SECONDS
 from ..runtime import TEMPLATES, PluginRuntime
@@ -82,72 +92,52 @@ async def handle_checkin(runtime: PluginRuntime, event: AstrMessageEvent, action
         async for reply in _ranking(runtime, event, platform, bot, month):
             yield reply
         return
+    app = runtime.checkin_application()
+    request = CalendarRequest(actor, month, now)
     message = ""
     if action in {"", "撤销"}:
         token = message_key(event)
         try:
-            result = await asyncio.to_thread(runtime.store.change, actor, token, "undo" if action else "add", now)
-        except (sqlite3.Error, OSError):
+            committed = await app.commit_change(request, token, "undo" if action else "add")
+        except (CheckinStorageError, sqlite3.Error, OSError):
             logger.exception("[打卡月历] 保存记录异常")
             yield event.plain_result("保存结果暂时无法确认，请先用 🦌 月历 核对次数，再决定是否重新记录。")
             return
-        if action == "" and not result.replay and result.status in {"blasted", "added"}:
+        result = committed.result
+        if committed.play_roulette:
             await _send_and_recall_roulette(runtime, event, result, token)
-        if result.status in {"blasted", "blast_cooldown"}:
-            until = datetime.fromisoformat(result.available_at)
-            remaining = max(0, math.ceil((until - now).total_seconds()))
-            hours, seconds = divmod(remaining, 3600)
-            minutes, seconds = divmod(seconds, 60)
-            deadline = until.astimezone(runtime.settings.timezone).strftime("%m-%d %H:%M:%S")
-            if result.status == "blasted":
-                message = f"💥 炸膛了！本次概率 {format_probability(result.risk_percent)}，本次不计数。"
-            else:
-                message = "还在炸膛冷却中，歇会儿吧！本次不计数，也不会延长冷却。"
-            message += f"\n冷却至 {deadline}（{runtime.settings.timezone.key}），剩余{hours}小时{minutes}分钟{seconds}秒。"
-            if result.replay:
-                message = "这条消息已处理，以下为当时结果，不会重新抽签或延长冷却。\n" + message
-                if not remaining:
-                    message += "\n该次冷却已结束；请发送新消息查询或记录。"
-            yield event.make_result().at(clean_name(event.get_sender_name() or "我"), user).message("\n" + message).use_t2i(False)
+        if committed.blast_notice:
+            message = checkin_blast_notice(result, now, runtime.settings.timezone)
+            yield _checkin_notice(event, user, message)
             return
-        if result.status == "cooldown":
-            remaining = max(1, math.ceil((datetime.fromisoformat(result.available_at) - now).total_seconds()))
-            hours, seconds = divmod(remaining, 3600)
-            minutes, seconds = divmod(seconds, 60)
-            wait = (f"{hours}小时" if hours else "") + (f"{minutes}分钟" if minutes else "") + (f"{seconds}秒" if seconds else "")
-            message = f"注意身体，歇会儿吧！（每{runtime.store.cooldown_minutes}分钟只能记录一次哦）\n还需等待{wait}。"
-        else:
-            message = {"added": "记录成功", "undone": "已撤销今天最近一次", "empty": "今天没有可撤销的记录"}[result.status]
-        if result.status == "added" and result.risk_percent:
-            message += f"（本次炸膛概率 {format_probability(result.risk_percent)}，未触发）"
-        if not result.replay and result.status in {"added", "undone"} and getattr(runtime, "gacha_repo", None) is not None:
-            try:
-                wallet = await asyncio.to_thread(runtime.gacha_repo.get_wallet, actor)
+        if committed.cooldown_notice:
+            message = checkin_cooldown_notice(result, now, runtime.store.cooldown_minutes)
+            yield _checkin_notice(event, user, message)
+            return
+        message = checkin_change_message(result)
+        try:
+            wallet = await app.read_balance(committed)
+            if wallet is not None:
                 message += "\n" + format_checkin_gacha_hint(wallet)
-            except (sqlite3.Error, OSError):
-                logger.warning("[打卡月历] 读取招募进度失败")
-        if result.replay:
-            message = "这条消息已处理，未重复计数或撤销"
-        if result.status == "cooldown":
-            # 冷却艾特当前发送者并回复文字，禁用自动文转图，不读取或渲染月历。
-            name = clean_name(event.get_sender_name() or "我")
-            yield event.make_result().at(name, user).message("\n" + message).use_t2i(False)
-            return
+        except (CheckinStorageError, sqlite3.Error, OSError):
+            logger.warning("[打卡月历] 读取招募进度失败")
     try:
-        if action == "状态":
-            snapshot, state = await asyncio.to_thread(runtime.store.month_and_risk, actor, month, now)
-            message = f"下次有效打卡炸膛概率：{format_probability(state.risk_percent)} · 当天 {state.today_count} 次 · 近72小时 {state.recent_count} 次（含已撤销）"
-            if state.available_at:
-                deadline = datetime.fromisoformat(state.available_at).astimezone(runtime.settings.timezone).strftime("%m-%d %H:%M:%S")
-                message += f"\n{'炸膛' if state.blast_cooling else '普通'}冷却至 {deadline}（{runtime.settings.timezone.key}）"
-            else:
-                message += "\n当前无冷却。"
-        else:
-            snapshot = await asyncio.to_thread(runtime.store.month, actor, month)
-    except (sqlite3.Error, OSError):
+        card = await app.read_card(request, include_status=action == "状态")
+        if card.status is not None:
+            message = checkin_status_message(card.status, runtime.settings.timezone)
+    except (CheckinStorageError, sqlite3.Error, OSError):
         logger.exception("[打卡月历] 读取月历异常")
         yield event.plain_result((message + "。" if message else "") + "月历暂时读取失败，请稍后用 🦌 月历 查询。")
         return
+    yield await _calendar_reply(runtime, event, card.snapshot, user, now, message)
+
+
+def _checkin_notice(event: AstrMessageEvent, user: str, message: str):
+    name = clean_name(event.get_sender_name() or "我")
+    return event.make_result().at(name, user).message("\n" + message).use_t2i(False)
+
+
+async def _calendar_reply(runtime: PluginRuntime, event: AstrMessageEvent, snapshot, user: str, now: datetime, message: str):
     name = event.get_sender_name() or "我"
     fallback = text_summary(snapshot, name, runtime.settings.timezone.key, message)
     try:
@@ -158,11 +148,10 @@ async def handle_checkin(runtime: PluginRuntime, event: AstrMessageEvent, action
             raise ValueError("渲染器未返回图片")
     except Exception as exc:
         logger.warning("[打卡月历] 图片生成失败：%s", type(exc).__name__)
-        yield event.make_result().message("月历图片暂时生成失败，可发送 🦌 月历 重试（不会增加次数）。\n" + fallback).use_t2i(False)
-        return
+        return event.make_result().message("月历图片暂时生成失败，可发送 🦌 月历 重试（不会增加次数）。\n" + fallback).use_t2i(False)
     # 原生艾特放在图片之前，使用平台用户 ID，避免昵称同名造成误艾特。
     reply = event.make_result().use_t2i(False).at(clean_name(name), user).message("\n")
-    yield reply.url_image(image) if image.startswith("http") else reply.file_image(image)
+    return reply.url_image(image) if image.startswith("http") else reply.file_image(image)
 
 
 async def handle_history(runtime: PluginRuntime, event, args):

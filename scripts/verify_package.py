@@ -16,6 +16,7 @@ PACKAGE_NAME = "astrbot_plugin_checkin_calendar"
 REQUIRED = {
     "_conf_schema.json", "metadata.yaml", "main.py", "requirements.txt", "LICENSE", "README.md",
     "config.py", "database.py", "store.py", "risk.py", "runtime.py", "rendering.py", "rendering_jobs.py",
+    "application/__init__.py", "application/checkin.py", "adapters/checkin_data.py",
     "adapters/checkin.py", "adapters/recruitment.py", "adapters/recruitment_delivery.py", "adapters/onebot.py",
     "history.py", "ranking.py", "roulette.py", "gacha/repository.py", "gacha/schema.py", "gacha/state.py",
     "gacha/service.py", "gacha/engine.py", "gacha/queries.py", "gacha/views.py", "scripts/sync_nikke_assets.py",
@@ -34,6 +35,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import astrbot_plugin_checkin_calendar as package
+from astrbot_plugin_checkin_calendar.application.checkin import CalendarRequest
 from astrbot_plugin_checkin_calendar.main import CheckinCalendarPlugin, StarTools
 
 assert Path(package.__file__).parent.parent == Path.cwd()
@@ -41,8 +43,17 @@ for module in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
     importlib.import_module(module.name)
 StarTools.get_data_dir = lambda name: Path.cwd() / "smoke-data" / name
 plugin = CheckinCalendarPlugin(SimpleNamespace())
-assert plugin.runtime.gacha_repo.get_wallet('["test", "bot", "user"]').available_tickets == 0
-asyncio.run(plugin.terminate())
+async def check_loaded():
+    try:
+        assert plugin.runtime.gacha_repo.get_wallet('["test", "bot", "user"]').available_tickets == 0
+        now = plugin.runtime.now()
+        request = CalendarRequest('["test", "bot", "user"]', now.strftime("%Y-%m"), now)
+        card = await plugin.runtime.checkin_application().read_card(request, include_status=True)
+        assert card.snapshot.total == 0 and card.status.today_count == 0
+    finally:
+        await plugin.terminate()
+
+asyncio.run(check_loaded())
 """
 
 

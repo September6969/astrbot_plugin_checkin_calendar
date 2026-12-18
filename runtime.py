@@ -4,18 +4,20 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
+from .adapters.checkin_data import SqliteCheckinData
+from .application.checkin import CheckinApplication
 from .config import PluginSettings
 from .database import connect, transaction
 from .gacha.assets import PortraitAssetResolver
 from .gacha.catalog import CatalogManager
 from .gacha.presentation import GachaGifRenderer
 from .gacha.repository import GachaRepository
-from .gacha.rewards import apply_checkin_event
+from .gacha.rewards import WalletBalance, apply_checkin_event
 from .gacha.service import GachaService
 from .rendering import CalendarRenderer
 from .rendering_jobs import AnimationRuntime
 from .roulette import RouletteRenderer
-from .store import CalendarStore
+from .store import CalendarStore, MonthSnapshot
 
 
 def open_stores(path: Path, **calendar_options) -> tuple[CalendarStore, GachaRepository]:
@@ -55,6 +57,10 @@ class PluginRuntime:
         self.gacha_gif_renderer = GachaGifRenderer(gacha_assets_dir, output_dir=output_dir)
         self.roulette_renderer = RouletteRenderer(output_dir)
         self.template = (TEMPLATES / "calendar.html").read_text(encoding="utf-8")
+
+    def checkin_application(self) -> CheckinApplication[MonthSnapshot, WalletBalance]:
+        # 各步读取当时的仓储；不是把命令开始时的方法绑定到后续查询。
+        return CheckinApplication(SqliteCheckinData(lambda: self.store, lambda: getattr(self, "gacha_repo", None)))
 
     def now(self) -> datetime:
         return datetime.now(self.settings.timezone)
