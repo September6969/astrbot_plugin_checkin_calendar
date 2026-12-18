@@ -13,7 +13,7 @@ TOP_LEVEL = {
     "README.md", "rendering.py", "rendering_jobs.py", "requirements.txt", "risk.py",
     "roulette.py", "runtime.py", "store.py",
 }
-RUNTIME_PACKAGES = ("adapters", "gacha")
+RUNTIME_PACKAGES = ("adapters", "application", "gacha")
 BUNDLED_SCRIPTS = ("scripts/sync_nikke_assets.py",)
 ASSET_SUFFIXES = {".woff2", ".ttf", ".png", ".webp", ".gif", ".json", ".md", ".txt"}
 
