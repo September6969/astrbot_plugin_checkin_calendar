@@ -114,38 +114,7 @@ def compute_snapshot_hash(payload: dict[str, Any]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def parse_and_validate_snapshot(raw: dict[str, Any]) -> PoolSnapshot:
-    """解析并严格校验官方卡池快照。"""
-    if not isinstance(raw, dict):
-        raise SnapshotValidationError("快照必须为 JSON 对象")
-
-    schema_version = _require_int(raw.get("schema_version"), "schema_version", minimum=1)
-    if schema_version != 1:
-        raise SnapshotValidationError(f"不支持的 schema_version: {schema_version}")
-
-    snapshot_version = _require_nonempty_str(raw.get("snapshot_version"), "snapshot_version")
-    server = _require_nonempty_str(raw.get("server"), "server")
-    timezone_name = _require_nonempty_str(raw.get("timezone"), "timezone")
-    source = _require_nonempty_str(raw.get("source"), "source")
-
-    verified_at = _require_nonempty_str(raw.get("verified_at"), "verified_at")
-    _parse_tz_datetime(verified_at, "verified_at")
-
-    effective_from = _require_nonempty_str(raw.get("effective_from"), "effective_from")
-    eff_from_dt = _parse_tz_datetime(effective_from, "effective_from")
-
-    effective_until = _require_optional_str(raw.get("effective_until"), "effective_until")
-    if effective_until is not None:
-        eff_until_dt = _parse_tz_datetime(effective_until, "effective_until")
-        if eff_from_dt >= eff_until_dt:
-            raise SnapshotValidationError("effective_from 必须早于 effective_until")
-
-    content_sha256 = _require_nonempty_str(raw.get("content_sha256"), "content_sha256")
-    expected_sha256 = compute_snapshot_hash(raw)
-    if content_sha256 != expected_sha256:
-        raise SnapshotValidationError("content_sha256 校验失败，快照内容可能已被篡改")
-
-    raw_characters = raw.get("characters")
+def _parse_characters(raw_characters: Any) -> tuple[list[CharacterRecord], dict[int, CharacterRecord]]:
     if not isinstance(raw_characters, list) or not raw_characters:
         raise SnapshotValidationError("characters 必须为非空列表")
 
@@ -196,7 +165,10 @@ def parse_and_validate_snapshot(raw: dict[str, Any]) -> PoolSnapshot:
         seen_res_ids.add(rid)
         seen_keys.add(ckey)
 
-    raw_recruit = raw.get("recruit_pool")
+    return characters, by_char_id
+
+
+def _parse_recruit_pool(raw_recruit: Any, by_char_id: dict[int, CharacterRecord]) -> dict[str, tuple[int, ...]]:
     if not isinstance(raw_recruit, dict) or set(raw_recruit.keys()) != VALID_RARITIES:
         raise SnapshotValidationError("recruit_pool 必须且只能包含 R、SR、SSR 三个集合")
 
@@ -222,7 +194,10 @@ def parse_and_validate_snapshot(raw: dict[str, Any]) -> PoolSnapshot:
             validated_ids.append(cid)
         recruit_pool[rarity] = tuple(validated_ids)
 
-    raw_mold = raw.get("mold_pool")
+    return recruit_pool
+
+
+def _parse_mold_pool(raw_mold: Any, by_char_id: dict[int, CharacterRecord]) -> list[int]:
     if not isinstance(raw_mold, list) or not raw_mold:
         raise SnapshotValidationError("mold_pool 必须为非空列表")
     seen_mold: set[int] = set()
@@ -243,7 +218,13 @@ def parse_and_validate_snapshot(raw: dict[str, Any]) -> PoolSnapshot:
         seen_mold.add(cid)
         mold_ids.append(cid)
 
-    raw_mileage = raw.get("golden_mileage_shop")
+    return mold_ids
+
+
+def _parse_golden_mileage_shop(
+    raw_mileage: Any,
+    by_char_id: dict[int, CharacterRecord],
+) -> list[GoldenMileageEntry]:
     if not isinstance(raw_mileage, list):
         raise SnapshotValidationError("golden_mileage_shop 必须为列表")
     mileage_entries: list[GoldenMileageEntry] = []
@@ -275,6 +256,45 @@ def parse_and_validate_snapshot(raw: dict[str, Any]) -> PoolSnapshot:
                 source_note=source_note.strip(),
             )
         )
+
+    return mileage_entries
+
+
+def parse_and_validate_snapshot(raw: dict[str, Any]) -> PoolSnapshot:
+    """解析并严格校验官方卡池快照。"""
+    if not isinstance(raw, dict):
+        raise SnapshotValidationError("快照必须为 JSON 对象")
+
+    schema_version = _require_int(raw.get("schema_version"), "schema_version", minimum=1)
+    if schema_version != 1:
+        raise SnapshotValidationError(f"不支持的 schema_version: {schema_version}")
+
+    snapshot_version = _require_nonempty_str(raw.get("snapshot_version"), "snapshot_version")
+    server = _require_nonempty_str(raw.get("server"), "server")
+    timezone_name = _require_nonempty_str(raw.get("timezone"), "timezone")
+    source = _require_nonempty_str(raw.get("source"), "source")
+
+    verified_at = _require_nonempty_str(raw.get("verified_at"), "verified_at")
+    _parse_tz_datetime(verified_at, "verified_at")
+
+    effective_from = _require_nonempty_str(raw.get("effective_from"), "effective_from")
+    eff_from_dt = _parse_tz_datetime(effective_from, "effective_from")
+
+    effective_until = _require_optional_str(raw.get("effective_until"), "effective_until")
+    if effective_until is not None:
+        eff_until_dt = _parse_tz_datetime(effective_until, "effective_until")
+        if eff_from_dt >= eff_until_dt:
+            raise SnapshotValidationError("effective_from 必须早于 effective_until")
+
+    content_sha256 = _require_nonempty_str(raw.get("content_sha256"), "content_sha256")
+    expected_sha256 = compute_snapshot_hash(raw)
+    if content_sha256 != expected_sha256:
+        raise SnapshotValidationError("content_sha256 校验失败，快照内容可能已被篡改")
+
+    characters, by_char_id = _parse_characters(raw.get("characters"))
+    recruit_pool = _parse_recruit_pool(raw.get("recruit_pool"), by_char_id)
+    mold_ids = _parse_mold_pool(raw.get("mold_pool"), by_char_id)
+    mileage_entries = _parse_golden_mileage_shop(raw.get("golden_mileage_shop"), by_char_id)
 
     raw_notes = raw.get("eligibility_notes", {})
     if not isinstance(raw_notes, dict) or not all(
